@@ -17,23 +17,27 @@ const (
 	wantCSP    = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'"
 )
 
-// uiRig is the page handler on a log that holds one call with a hostile counterparty.
+// uiRig is the page handler for one client "saldo" whose log holds one call with
+// a hostile counterparty.
 func uiRig(t *testing.T, showText bool) (h http.Handler, rl *Log, l *Limiter) {
 	t.Helper()
-	rl = NewLog(LogSize, showText)
+	logs := NewLogs(LogSize, []LogSpec{{Name: "saldo", ShowText: showText}})
+	rl = logs.For("saldo")
 	rl.Record(Entry{
-		At: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC), Direction: "out", Outcome: "answered", Model: "gemini/test-model",
+		At: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC), Outcome: "answered", Model: "gemini/test-model",
 		TokensIn: ptr(70), TokensOut: ptr(6), Millis: 812,
-		Counterparty: "<script>x</script>", Communication: "Voorschot <img src=x onerror=alert(1)>", AnswerID: "2", AnswerPath: "Eten > Supermarkt", Candidates: 3,
+		Fields:   map[string]string{"counterparty": "<script>x</script>", "communication": "Voorschot <img src=x onerror=alert(1)>", "direction": "out"},
+		AnswerID: "2", AnswerLabel: "Eten > Supermarkt", Options: 3,
 	})
 	day := func() time.Time { return time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC) }
-	l = NewLimiter(filepath.Join(t.TempDir(), "limit.json"), 300, day)
+	l = NewLimiter(filepath.Join(t.TempDir(), "limit.json"), day)
 	for i := 0; i < 2; i++ {
-		if err := l.Take(); err != nil {
+		if err := l.Take("saldo", 300); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return NewUIHandler(rl, l), rl, l
+	clients := []Client{{Name: "saldo", Secret: testSecret, Profile: "saldo-categorise", DailyLimit: 300, ShowRequests: showText}}
+	return NewUIHandler(logs, l, clients), rl, l
 }
 
 // uiDo sends one request as the given remote address and returns the recorder.
@@ -180,10 +184,11 @@ func TestUILogJSON(t *testing.T) {
 		var got struct {
 			ShowText bool `json:"showText"`
 			Entries  []struct {
-				Counterparty, Communication, Outcome, Model, AnswerPath string
-				TokensIn, TokensOut                                     *int
-				Millis                                                  int64
-				Candidates                                              int
+				Fields                      map[string]string
+				Outcome, Model, AnswerLabel string
+				TokensIn, TokensOut         *int
+				Millis                      int64
+				Options                     int
 			} `json:"entries"`
 			Stats struct {
 				CallsToday, DailyCap, Calls int
@@ -194,9 +199,9 @@ func TestUILogJSON(t *testing.T) {
 			t.Fatalf("not JSON: %v\n%s", err, body)
 		}
 		e := got.Entries[0]
-		if !got.ShowText || e.Counterparty != "<script>x</script>" || e.Communication != "Voorschot <img src=x onerror=alert(1)>" ||
-			e.Outcome != "answered" || e.Model != "gemini/test-model" || e.AnswerPath != "Eten > Supermarkt" ||
-			*e.TokensIn != 70 || *e.TokensOut != 6 || e.Millis != 812 || e.Candidates != 3 {
+		if !got.ShowText || e.Fields["counterparty"] != "<script>x</script>" || e.Fields["communication"] != "Voorschot <img src=x onerror=alert(1)>" ||
+			e.Outcome != "answered" || e.Model != "gemini/test-model" || e.AnswerLabel != "Eten > Supermarkt" ||
+			*e.TokensIn != 70 || *e.TokensOut != 6 || e.Millis != 812 || e.Options != 3 {
 			t.Errorf("entry = %+v", e)
 		}
 		if got.Stats.CallsToday != 2 || got.Stats.DailyCap != 300 || got.Stats.Calls != 1 || got.Stats.Counts["answered"] != 1 {
@@ -207,7 +212,7 @@ func TestUILogJSON(t *testing.T) {
 	t.Run("text off: the JSON has no text and says so", func(t *testing.T) {
 		h, _, _ := uiRig(t, false)
 		body := uiDo(h, "GET", "/api/log", supervisor, nil).Body.String()
-		for _, text := range []string{"script", "Voorschot", "Eten", "counterparty", "communication", "answerPath"} {
+		for _, text := range []string{"script", "Voorschot", "Eten", "counterparty", "communication", "fields", "answerLabel"} {
 			if strings.Contains(body, text) {
 				t.Errorf("the JSON holds %q with the option off: %s", text, body)
 			}
@@ -220,7 +225,7 @@ func TestUILogJSON(t *testing.T) {
 	t.Run("a call that went through the API shows up on the page", func(t *testing.T) {
 		g := newRig(t, 5, reply(withUsage(`{"categoryId":"2"}`, `{"prompt_tokens":70,"completion_tokens":6}`)))
 		g.withText()
-		h := NewUIHandler(g.rl, g.l)
+		h := NewUIHandler(g.logs, g.l, g.clients)
 		g.classify(classifyJSON(t, nil))
 		g.do(http.MethodPost, "/v1/classify", "wrong-token", "{}")
 		var got Snapshot
@@ -228,11 +233,39 @@ func TestUILogJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(got.Entries) != 1 || got.Entries[0].Outcome != "answered" || got.Entries[0].Model != "custom/test-model" ||
-			got.Entries[0].AnswerPath != "Eten > Supermarkt" || *got.Entries[0].TokensIn != 70 {
+			got.Entries[0].AnswerLabel != "Eten > Supermarkt" || *got.Entries[0].TokensIn != 70 {
 			t.Errorf("entries = %+v", got.Entries)
 		}
 		if got.Stats.CallsToday != 1 || got.Stats.DailyCap != 5 || got.Stats.Counts["auth_failed"] != 1 {
 			t.Errorf("stats = %+v", got.Stats)
+		}
+	})
+}
+
+func TestUIServesTheFirstClient(t *testing.T) {
+	t.Run("the first client's log and cap", func(t *testing.T) {
+		g := clientsRig(t, twoClients(4, 9), reply(completion(`{"categoryId":"2"}`)))
+		g.do(http.MethodPost, "/v1/classify", alphaSecret, classifyJSON(t, func(r *Request) { r.Counterparty = "Alpha-tegenpartij" }))
+		g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, func(r *Request) { r.Counterparty = "Bravo-tegenpartij" }))
+		g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, nil))
+		body := uiDo(NewUIHandler(g.logs, g.l, g.clients), "GET", "/api/log", supervisor, nil).Body.String()
+		var got Snapshot
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Entries) != 1 || got.Stats.CallsToday != 1 || got.Stats.DailyCap != 4 || strings.Contains(body, "Bravo") {
+			t.Errorf("snapshot = %s", body)
+		}
+	})
+	t.Run("no clients: an empty snapshot", func(t *testing.T) {
+		h := NewUIHandler(NewLogs(LogSize, nil), NewLimiter(filepath.Join(t.TempDir(), "limit.json"), time.Now), nil)
+		rec := uiDo(h, "GET", "/api/log", supervisor, nil)
+		var got Snapshot
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Entries) != 0 || got.Stats.Calls != 0 {
+			t.Errorf("got %d %s", rec.Code, rec.Body)
+		}
+		if !strings.Contains(rec.Body.String(), `"entries":[]`) {
+			t.Errorf("entries is not an empty array: %s", rec.Body)
 		}
 	})
 }

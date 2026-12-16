@@ -70,9 +70,10 @@ func TestLogKeepsTheNewest200(t *testing.T) {
 
 func TestLogText(t *testing.T) {
 	full := Entry{
-		At: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC), Direction: "out", Outcome: "answered", Model: "custom/m",
+		At: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC), Outcome: "answered", Model: "custom/m",
 		TokensIn: ptr(70), TokensOut: ptr(6), Millis: 812,
-		Counterparty: "Bakkerij Jan", Communication: "Brood", AnswerID: "7", AnswerPath: "Eten > Brood", Candidates: 3,
+		Fields:   map[string]string{"counterparty": "Bakkerij Jan", "communication": "Brood", "direction": "out"},
+		AnswerID: "7", AnswerLabel: "Eten > Brood", Options: 3,
 	}
 
 	t.Run("off: no text field survives, everything else does", func(t *testing.T) {
@@ -83,17 +84,16 @@ func TestLogText(t *testing.T) {
 			t.Error("ShowText is true with the option off")
 		}
 		got := s.Entries[0]
-		if got.Counterparty != "" || got.Communication != "" || got.AnswerID != "" || got.AnswerPath != "" || got.Candidates != 0 {
+		if got.Fields != nil || got.AnswerID != "" || got.AnswerLabel != "" || got.Options != 0 {
 			t.Errorf("text kept with the option off: %+v", got)
 		}
 		want := full
-		want.Counterparty, want.Communication, want.AnswerID, want.AnswerPath, want.Candidates = "", "", "", "", 0
-		if got.Direction != want.Direction || got.Outcome != want.Outcome || got.Model != want.Model || got.Millis != want.Millis ||
+		if got.Outcome != want.Outcome || got.Model != want.Model || got.Millis != want.Millis ||
 			!got.At.Equal(want.At) || *got.TokensIn != 70 || *got.TokensOut != 6 {
 			t.Errorf("entry = %+v, want %+v", got, want)
 		}
 		raw, _ := json.Marshal(s)
-		for _, text := range []string{"Bakkerij", "Brood", "Eten"} {
+		for _, text := range []string{"Bakkerij", "Brood", "Eten", "fields", "direction", "answerLabel", "options"} {
 			if strings.Contains(string(raw), text) {
 				t.Errorf("the JSON holds %q with the option off: %s", text, raw)
 			}
@@ -104,20 +104,27 @@ func TestLogText(t *testing.T) {
 		l := NewLog(10, true)
 		l.Record(full)
 		s := l.Snapshot(0, 0)
-		if !s.ShowText || s.Entries[0].Counterparty != "Bakkerij Jan" || s.Entries[0].Communication != "Brood" ||
-			s.Entries[0].AnswerID != "7" || s.Entries[0].AnswerPath != "Eten > Brood" || s.Entries[0].Candidates != 3 {
+		e := s.Entries[0]
+		if !s.ShowText || e.Fields["counterparty"] != "Bakkerij Jan" || e.Fields["communication"] != "Brood" || e.Fields["direction"] != "out" ||
+			e.AnswerID != "7" || e.AnswerLabel != "Eten > Brood" || e.Options != 3 {
 			t.Errorf("snapshot = %+v", s)
 		}
+		// The log keeps its own copy of the fields: a later change by the caller does not reach it.
+		full.Fields["counterparty"] = "changed"
+		if l.Snapshot(0, 0).Entries[0].Fields["counterparty"] != "Bakkerij Jan" {
+			t.Error("the caller's map is shared with the log")
+		}
+		full.Fields["counterparty"] = "Bakkerij Jan"
 	})
 
 	t.Run("on: each text is cut at 200 characters", func(t *testing.T) {
 		l := NewLog(10, true)
 		long := full
-		long.Counterparty, long.Communication = strings.Repeat("é", 500), strings.Repeat("x", 10000)
+		long.Fields = map[string]string{"counterparty": strings.Repeat("é", 500), "communication": strings.Repeat("x", 10000)}
 		l.Record(long)
-		got := l.Snapshot(0, 0).Entries[0]
-		if utf8.RuneCountInString(got.Counterparty) != 200 || utf8.RuneCountInString(got.Communication) != 200 || !utf8.ValidString(got.Counterparty) {
-			t.Errorf("lengths = %d and %d runes, want 200 each", utf8.RuneCountInString(got.Counterparty), utf8.RuneCountInString(got.Communication))
+		got := l.Snapshot(0, 0).Entries[0].Fields
+		if utf8.RuneCountInString(got["counterparty"]) != 200 || utf8.RuneCountInString(got["communication"]) != 200 || !utf8.ValidString(got["counterparty"]) {
+			t.Errorf("lengths = %d and %d runes, want 200 each", utf8.RuneCountInString(got["counterparty"]), utf8.RuneCountInString(got["communication"]))
 		}
 	})
 }
@@ -209,6 +216,47 @@ func TestLogNilIsOff(t *testing.T) {
 	var l *Log
 	l.Record(Entry{Outcome: "answered"}) // no panic: a nil log is "no log"
 	l.Count("auth_failed")
+	if s := l.Snapshot(0, 300); len(s.Entries) != 0 || s.Stats.Counts == nil || s.Stats.DailyCap != 300 {
+		t.Errorf("a nil log's snapshot = %+v, want an empty one", s)
+	}
+}
+
+func TestLogs(t *testing.T) {
+	ls := NewLogs(LogSize, []LogSpec{{Name: "bravo", ShowText: true}, {Name: "alpha"}})
+	if got := ls.Names(); len(got) != 2 || got[0] != "bravo" || got[1] != "alpha" {
+		t.Fatalf("Names = %v, want the order of the specs", got)
+	}
+	a, b := ls.For("alpha"), ls.For("bravo")
+	if a == nil || b == nil || a == b || ls.For("alpha") != a {
+		t.Fatalf("For: alpha %p, bravo %p", a, b)
+	}
+	fields := map[string]string{"counterparty": "Bravo-tegenpartij"}
+	b.Record(Entry{Outcome: "answered", Fields: fields, AnswerID: "3", AnswerLabel: "Eten", Options: 2})
+	a.Record(Entry{Outcome: "none", Fields: fields, AnswerID: "3", AnswerLabel: "Eten", Options: 2})
+	sa, sb := a.Snapshot(0, 0), b.Snapshot(0, 0)
+	if len(sa.Entries) != 1 || sa.Entries[0].Outcome != "none" || len(sb.Entries) != 1 || sb.Entries[0].Outcome != "answered" {
+		t.Errorf("the rings are not separate: alpha %+v, bravo %+v", sa.Entries, sb.Entries)
+	}
+	// alpha keeps no text, bravo does.
+	if e := sa.Entries[0]; sa.ShowText || e.Fields != nil || e.AnswerID != "" || e.AnswerLabel != "" || e.Options != 0 {
+		t.Errorf("alpha kept text: %+v", e)
+	}
+	if e := sb.Entries[0]; !sb.ShowText || e.Fields["counterparty"] != "Bravo-tegenpartij" || e.AnswerLabel != "Eten" || e.Options != 2 {
+		t.Errorf("bravo lost its text: %+v", e)
+	}
+	for _, name := range []string{"", "ALPHA", "charlie", "../alpha"} {
+		if l := ls.For(name); l != nil {
+			t.Errorf("For(%q) = %p, want nil", name, l)
+		}
+		ls.For(name).Record(Entry{Outcome: "answered"}) // nothing happens
+	}
+	var none *Logs
+	if none.For("alpha") != nil || len(none.Names()) != 0 {
+		t.Error("a nil *Logs has a log")
+	}
+	if got := NewLogs(LogSize, nil).Names(); len(got) != 0 {
+		t.Errorf("Names of no specs = %v", got)
+	}
 }
 
 // Many goroutines write and read at once. Without a lock this loses counts (and
@@ -222,7 +270,7 @@ func TestLogConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < each; i++ {
-				l.Record(Entry{Outcome: "answered", Millis: 2, TokensIn: ptr(3), TokensOut: ptr(1), Counterparty: "x"})
+				l.Record(Entry{Outcome: "answered", Millis: 2, TokensIn: ptr(3), TokensOut: ptr(1), Fields: map[string]string{"counterparty": "x"}})
 				l.Count("bad_request")
 				if n := len(l.Snapshot(0, 0).Entries); n > LogSize {
 					t.Errorf("a snapshot holds %d entries", n)

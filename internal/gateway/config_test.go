@@ -21,90 +21,67 @@ func writeOptions(t *testing.T, content string) string {
 func TestLoadConfig(t *testing.T) {
 	t.Run("missing file is off", func(t *testing.T) {
 		c, err := LoadConfig(filepath.Join(t.TempDir(), "nope.json"))
-		if err != nil || c.Provider != "" || c.DailyLimit != 300 {
+		if err != nil || c.Provider != "" || len(c.Clients) != 0 {
 			t.Fatalf("got %v, %v", c, err)
 		}
 	})
 	t.Run("empty file and no provider are off", func(t *testing.T) {
-		for _, body := range []string{"", " \n", "{}", `{"provider":"","api_key":null,"shared_secret":""}`} {
+		for _, body := range []string{"", " \n", "{}", `{"provider":"","api_key":null,"clients":[]}`, `{"clients":null}`} {
 			c, err := LoadConfig(writeOptions(t, body))
-			if err != nil || c.Provider != "" || c.DailyLimit != 300 {
+			if err != nil || c.Provider != "" || len(c.Clients) != 0 {
 				t.Errorf("%q: got %v, %v", body, c, err)
 			}
 		}
 	})
 	t.Run("all keys, trimmed, other keys ignored", func(t *testing.T) {
 		c, err := LoadConfig(writeOptions(t, `{"provider":"custom","api_key":" `+testKey+`\n","model":"qwen","base_url":"http://ollama:11434/v1",`+
-			`"shared_secret":"`+testSecret+`","daily_limit":50,"added_by_home_assistant":true}`))
-		want := Config{Provider: "custom", APIKey: testKey, Model: "qwen", BaseURL: "http://ollama:11434/v1", SharedSecret: testSecret, DailyLimit: 50}
-		if err != nil || c != want {
+			`"added_by_home_assistant":true}`))
+		if err != nil || c.Provider != "custom" || c.APIKey != testKey || c.Model != "qwen" || c.BaseURL != "http://ollama:11434/v1" || len(c.Clients) != 0 {
 			t.Fatalf("got %+v, %v", c, err)
 		}
 	})
-	t.Run("show_requests is off unless it is true", func(t *testing.T) {
-		for body, want := range map[string]bool{
-			`{}`:                                   false,
-			`{"show_requests":false}`:              false,
-			`{"show_requests":null}`:               false, // an optional bool that was never set
-			`{"show_requests":true}`:               true,
-			`{"provider":"","show_requests":true}`: true, // the page also works while the add-on is off
-		} {
-			c, err := LoadConfig(writeOptions(t, body))
-			if err != nil || c.ShowRequests != want {
-				t.Errorf("%s: ShowRequests = %v, %v; want %v", body, c.ShowRequests, err, want)
-			}
+	t.Run("two clients keep their order and get the default limit", func(t *testing.T) {
+		c, err := LoadConfig(writeOptions(t, `{"provider":"gemini","api_key":"`+testKey+`","model":"m","clients":[`+
+			`{"name":" bravo ","secret":" `+bravoSecret+`\n","profile":"saldo-categorise","show_requests":true,"context":"Bravo-context-text"},`+
+			`{"name":"alpha","secret":"`+alphaSecret+`","profile":"saldo-categorise","daily_limit":50,"unknown_key":1}]}`))
+		want := []Client{
+			{Name: "bravo", Secret: bravoSecret, Profile: "saldo-categorise", DailyLimit: 300, ShowRequests: true, Context: "Bravo-context-text"},
+			{Name: "alpha", Secret: alphaSecret, Profile: "saldo-categorise", DailyLimit: 50},
 		}
-		// Anything but a bool is a broken file, and the error does not repeat the value.
-		_, err := LoadConfig(writeOptions(t, `{"show_requests":"Bakkerij Jan"}`))
-		if err == nil || strings.Contains(err.Error(), "Bakkerij") {
-			t.Errorf("a text for show_requests: err = %v", err)
+		if err != nil || len(c.Clients) != 2 || c.Clients[0] != want[0] || c.Clients[1] != want[1] {
+			t.Fatalf("got %#v, %v", c.Clients, err)
 		}
 	})
-	t.Run("limit defaults to 300", func(t *testing.T) {
-		c, err := LoadConfig(writeOptions(t, `{"provider":"gemini","shared_secret":"`+testSecret+`"}`))
-		if err != nil || c.DailyLimit != 300 {
+	t.Run("the old single-client options load with no clients", func(t *testing.T) {
+		c, err := LoadConfig(writeOptions(t, `{"provider":"gemini","api_key":"`+testKey+`","model":"m","shared_secret":"`+testSecret+`","daily_limit":50,"show_requests":true}`))
+		if err != nil || c.Provider != "gemini" || len(c.Clients) != 0 {
 			t.Fatalf("got %+v, %v", c, err)
 		}
 	})
-	t.Run("a negative limit is refused", func(t *testing.T) {
-		_, err := LoadConfig(writeOptions(t, `{"daily_limit":-1}`))
-		if err == nil || !strings.Contains(err.Error(), "daily_limit") {
-			t.Fatalf("err = %v", err)
-		}
-	})
-	t.Run("provider without secret names the option", func(t *testing.T) {
-		_, err := LoadConfig(writeOptions(t, `{"provider":"gemini","api_key":"`+testKey+`","shared_secret":"  "}`))
-		if err == nil || !strings.Contains(err.Error(), "shared_secret") || strings.Contains(err.Error(), testKey) {
-			t.Fatalf("err = %v", err)
-		}
-	})
-	t.Run("a short secret is refused, 16 characters are enough", func(t *testing.T) {
-		const short, enough = "abcdefghijklmno", "abcdefghijklmnop" // 15 and 16 characters
-		for _, body := range []string{
-			`{"provider":"gemini","api_key":"` + testKey + `","shared_secret":"` + short + `"}`,
-			`{"provider":"gemini","api_key":"` + testKey + `","shared_secret":"  ` + short + ` \n"}`, // the padding does not count
-			`{"provider":"custom","shared_secret":"ééééééééééééééé"}`,                                // 15 characters, 30 bytes
+	t.Run("a wrong client is refused by its option path, without its value", func(t *testing.T) {
+		for body, field := range map[string]string{
+			`{"clients":[{"name":"alpha","secret":"` + alphaSecret + `","profile":"saldo-categorise"},{"name":"ALPHA","secret":"` + bravoSecret + `","profile":"saldo-categorise"}]}`:  "clients[1].name",
+			`{"clients":[{"name":"alpha","secret":"` + alphaSecret + `","profile":"saldo-categorise"},{"name":"bravo","secret":" ` + alphaSecret + `","profile":"saldo-categorise"}]}`: "clients[1].secret",
+			`{"clients":[{"name":"alpha","secret":"` + alphaSecret + `","profile":"saldo-categorise","daily_limit":-1}]}`:                                                              "clients[0].daily_limit",
+			`{"clients":[{"name":"alpha","secret":"short-secret","profile":"saldo-categorise"}]}`:                                                                                      "clients[0].secret",
 		} {
 			_, err := LoadConfig(writeOptions(t, body))
-			if err == nil || !strings.Contains(err.Error(), "shared_secret") || !strings.Contains(err.Error(), "16") ||
-				strings.Contains(err.Error(), short) || strings.Contains(err.Error(), testKey) {
-				t.Errorf("%q: err = %v", body, err)
-			}
-		}
-		for _, body := range []string{
-			`{"provider":"gemini","shared_secret":"` + enough + `"}`,
-			`{"provider":"gemini","shared_secret":"  ` + enough + `\n"}`,
-			`{"shared_secret":"s"}`, // no provider: off, the secret is not looked at
-		} {
-			if _, err := LoadConfig(writeOptions(t, body)); err != nil {
-				t.Errorf("%q: err = %v", body, err)
+			if err == nil || !strings.Contains(err.Error(), field) || strings.Contains(err.Error(), alphaSecret) || strings.Contains(err.Error(), "short-secret") {
+				t.Errorf("%s: err = %v, want one naming %s", body, err, field)
 			}
 		}
 	})
 	t.Run("a broken file is an error without its text", func(t *testing.T) {
-		for _, body := range []string{`{"api_key":"` + testKey + `","daily_limit":"many"}`, `{"api_key":"` + testKey + `",`, `[1]`} {
+		for _, body := range []string{
+			`{"api_key":"` + testKey + `","model":5}`,
+			`{"api_key":"` + testKey + `",`,
+			`[1]`,
+			`{"clients":[{"name":"alpha","secret":"` + alphaSecret + `","daily_limit":"many"}]}`,
+			`{"clients":[{"name":"alpha","secret":"` + alphaSecret + `","show_requests":"Bakkerij Jan"}]}`,
+			`{"clients":"` + alphaSecret + `"}`,
+		} {
 			_, err := LoadConfig(writeOptions(t, body))
-			if err == nil || strings.Contains(err.Error(), testKey) {
+			if err == nil || strings.Contains(err.Error(), testKey) || strings.Contains(err.Error(), alphaSecret) || strings.Contains(err.Error(), "Bakkerij") {
 				t.Errorf("%q: err = %v", body, err)
 			}
 		}
@@ -117,16 +94,16 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestConfigStringHidesSecrets(t *testing.T) {
-	c := Config{Provider: "custom", APIKey: testKey, Model: "qwen", BaseURL: "http://user:hunter2@ollama/v1", SharedSecret: testSecret, DailyLimit: 300}
+	c := Config{Provider: "custom", APIKey: testKey, Model: "qwen", BaseURL: "http://user:hunter2@ollama/v1", Clients: twoClients(300, 50)}
 	for _, got := range []string{c.String(), fmt.Sprint(c), fmt.Sprintf("%v %+v %s %#v", c, c, c, c), fmt.Sprint(&c)} {
-		for _, secret := range []string{testKey, testSecret, "hunter2"} {
+		for _, secret := range []string{testKey, alphaSecret, bravoSecret, "Bravo-context-text", "hunter2"} {
 			if strings.Contains(got, secret) {
 				t.Errorf("%q leaks %q", got, secret)
 			}
 		}
 	}
-	if s := c.String(); !strings.Contains(s, "custom") || !strings.Contains(s, "qwen") || !strings.Contains(s, "300") || !strings.Contains(s, "show_requests=false") {
-		t.Errorf("String() = %q, want provider, model, limit and show_requests", s)
+	if s := c.String(); !strings.Contains(s, "custom") || !strings.Contains(s, "qwen") || !strings.Contains(s, "name=bravo") || !strings.Contains(s, "daily_limit=50") {
+		t.Errorf("String() = %q, want provider, model and the clients", s)
 	}
 }
 
@@ -170,7 +147,7 @@ func TestConfigBuild(t *testing.T) {
 				if err == nil || p != nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %v, %v, want an error naming %q", p, err, tc.wantErr)
 				}
-				for _, secret := range []string{testKey, testSecret} {
+				for _, secret := range []string{testKey, alphaSecret} {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("error %q leaks a secret", err)
 					}

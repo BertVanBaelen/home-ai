@@ -8,32 +8,24 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"unicode/utf8"
 )
 
-// minSecretLength is the shortest shared secret LoadConfig accepts: it is the only
-// gate in front of the provider key, and port 8099 is open to every add-on.
-const (
-	defaultDailyLimit = 300
-	minSecretLength   = 16
-)
-
-// Config is the add-on's options file. The tags are the option names.
+// Config is the add-on's options file. The tags are the option names; other
+// keys (such as the shared_secret of 0.1.0-dev) are ignored.
 type Config struct {
-	Provider     string `json:"provider"` // gemini, openai or custom; empty switches the add-on off
-	APIKey       string `json:"api_key"`
-	Model        string `json:"model"`
-	BaseURL      string `json:"base_url"` // custom only
-	SharedSecret string `json:"shared_secret"`
-	DailyLimit   int    `json:"daily_limit"`
-	ShowRequests bool   `json:"show_requests"` // the request page also shows the text of each call
+	Provider string   `json:"provider"` // gemini, openai or custom; empty switches the add-on off
+	APIKey   string   `json:"api_key"`
+	Model    string   `json:"model"`
+	BaseURL  string   `json:"base_url"` // custom only
+	Clients  []Client `json:"clients"`
 }
 
 // LoadConfig reads the Home Assistant options file. A missing or empty file,
-// or one without a provider, is a valid "off" configuration. Errors name the
-// option, never its value.
+// or one without a provider, is a valid "off" configuration; so is one without
+// clients (nobody can call). Each client without a daily_limit gets 300. Errors
+// name the option, never its value.
 func LoadConfig(optionsFile string) (Config, error) {
-	c := Config{DailyLimit: defaultDailyLimit}
+	var c Config
 	raw, err := os.ReadFile(optionsFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
@@ -48,20 +40,20 @@ func LoadConfig(optionsFile string) (Config, error) {
 		return Config{}, fmt.Errorf("options file %s: %w", optionsFile, err)
 	}
 	// A key pasted with a trailing newline would break the Authorization header.
-	for _, s := range []*string{&c.Provider, &c.APIKey, &c.Model, &c.BaseURL, &c.SharedSecret} {
+	for _, s := range []*string{&c.Provider, &c.APIKey, &c.Model, &c.BaseURL} {
 		*s = strings.TrimSpace(*s)
 	}
-	switch {
-	case c.DailyLimit < 0:
-		return Config{}, errors.New("daily_limit must not be negative")
-	case c.DailyLimit == 0:
-		c.DailyLimit = defaultDailyLimit
+	for i := range c.Clients {
+		cl := &c.Clients[i]
+		for _, s := range []*string{&cl.Name, &cl.Secret, &cl.Profile, &cl.Context} {
+			*s = strings.TrimSpace(*s)
+		}
+		if cl.DailyLimit == 0 {
+			cl.DailyLimit = defaultDailyLimit
+		}
 	}
-	if c.Provider != "" && c.SharedSecret == "" {
-		return Config{}, errors.New("shared_secret is required when a provider is chosen: it must equal ai_secret in Saldo")
-	}
-	if c.Provider != "" && utf8.RuneCountInString(c.SharedSecret) < minSecretLength {
-		return Config{}, fmt.Errorf("shared_secret must have at least %d characters: use a long random text, equal to ai_secret in Saldo", minSecretLength)
+	if err := validateClients(c.Clients); err != nil {
+		return Config{}, err
 	}
 	return c, nil
 }
@@ -89,11 +81,11 @@ func (c Config) Build() (*Provider, error) {
 	return &p, nil
 }
 
-// String lists the options without the key, the secret or the base URL (which
+// String lists the options without the key, the secrets or the base URL (which
 // may hold a password), so a log line or %v of a Config is safe.
 func (c Config) String() string {
-	return fmt.Sprintf("provider=%q model=%q base_url=%s api_key=%s shared_secret=%s daily_limit=%d show_requests=%t",
-		c.Provider, c.Model, set(c.BaseURL), set(c.APIKey), set(c.SharedSecret), c.DailyLimit, c.ShowRequests)
+	return fmt.Sprintf("provider=%q model=%q base_url=%s api_key=%s clients=%v",
+		c.Provider, c.Model, set(c.BaseURL), set(c.APIKey), c.Clients)
 }
 
 // GoString makes %#v safe too.

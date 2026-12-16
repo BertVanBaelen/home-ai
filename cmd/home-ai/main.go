@@ -1,5 +1,5 @@
 // Command home-ai is the Home AI gateway: a small Home Assistant add-on that
-// asks one AI provider for a category suggestion on behalf of Saldo.
+// asks one AI provider for a category suggestion on behalf of its clients.
 //
 // Usage:
 //
@@ -27,10 +27,10 @@ import (
 var version = "0.1.0-dev"
 
 const (
-	listenAddr  = ":8099"              // the API Saldo calls, behind the shared secret
+	listenAddr  = ":8099"              // the API the clients call, each behind its own secret
 	ingressAddr = ":8100"              // the request page, for Home Assistant Ingress only (ingress_port in config.yaml)
 	optionsFile = "/data/options.json" // written by Home Assistant
-	limitFile   = "/data/limit.json"   // the daily counter
+	limitFile   = "/data/limit.json"   // the daily counter of each client
 )
 
 func main() {
@@ -92,19 +92,27 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 		log.Info("home-ai is off: no provider is chosen in the options", "version", version, "addr", ln.Addr().String())
 	} else {
 		log.Info("home-ai starting", "version", version, "addr", ln.Addr().String(), "provider", p.Name, "model", p.Model,
-			"leaves_network", p.LeavesNetwork, "daily_limit", cfg.DailyLimit)
+			"leaves_network", p.LeavesNetwork, "clients", len(cfg.Clients))
+		if len(cfg.Clients) == 0 {
+			log.Warn("no clients are configured: nobody can call the gateway")
+		}
 	}
-	log.Info("request page", "addr", ingressLn.Addr().String(), "show_requests", cfg.ShowRequests)
+	specs := make([]gateway.LogSpec, len(cfg.Clients))
+	for i, c := range cfg.Clients {
+		specs[i] = gateway.LogSpec{Name: c.Name, ShowText: c.ShowRequests}
+		log.Info("client", "name", c.Name, "profile", c.Profile, "daily_limit", c.DailyLimit, "show_requests", c.ShowRequests)
+	}
+	log.Info("request page", "addr", ingressLn.Addr().String())
 
-	limiter := gateway.NewLimiter(limitPath, cfg.DailyLimit, time.Now)
-	requests := gateway.NewLog(gateway.LogSize, cfg.ShowRequests) // shared: the API writes it, the page reads it
+	limiter := gateway.NewLimiter(limitPath, time.Now)
+	requests := gateway.NewLogs(gateway.LogSize, specs) // shared: the API writes them, the page reads them
 	servers := []struct {
 		srv *http.Server
 		ln  net.Listener
 	}{
 		// A classify waits up to 60 s for the provider.
-		{newServer(gateway.NewHandler(cfg.SharedSecret, p, limiter, log, requests), 90*time.Second, log), ln},
-		{newServer(gateway.NewUIHandler(requests, limiter), 10*time.Second, log), ingressLn},
+		{newServer(gateway.NewHandler(cfg.Clients, p, limiter, log, requests), 90*time.Second, log), ln},
+		{newServer(gateway.NewUIHandler(requests, limiter, cfg.Clients), 10*time.Second, log), ingressLn},
 	}
 	errc := make(chan error, len(servers))
 	for _, s := range servers {

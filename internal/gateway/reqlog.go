@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// LogSize is how many calls the request log keeps for the page.
+// LogSize is how many calls the request log of each client keeps for the page.
 const LogSize = 200
 
 // The outcomes of a call, as they appear in the log and on the page.
@@ -24,21 +24,20 @@ const (
 	kindBadRequest = "bad_request"
 )
 
-// Entry is one call. The text fields are empty when the log keeps no text.
+// Entry is one call. The text-bearing fields (Fields, AnswerID, AnswerLabel,
+// Options) are empty when the log keeps no text.
 type Entry struct {
 	At        time.Time `json:"at"`
-	Direction string    `json:"direction"`
 	Outcome   string    `json:"outcome"`
 	Model     string    `json:"model"` // provider/model, as Saldo stores it
 	TokensIn  *int      `json:"tokensIn,omitempty"`
 	TokensOut *int      `json:"tokensOut,omitempty"`
 	Millis    int64     `json:"millis"` // the provider call only, 0 when it was not made
 
-	Counterparty  string `json:"counterparty,omitempty"`
-	Communication string `json:"communication,omitempty"`
-	AnswerID      string `json:"answerId,omitempty"`
-	AnswerPath    string `json:"answerPath,omitempty"`
-	Candidates    int    `json:"candidates,omitempty"`
+	Fields      map[string]string `json:"fields,omitempty"` // the call's fields by name
+	AnswerID    string            `json:"answerId,omitempty"`
+	AnswerLabel string            `json:"answerLabel,omitempty"`
+	Options     int               `json:"options,omitempty"` // how many options were offered
 }
 
 // Stats are the figures since the add-on started. They hold no text.
@@ -61,8 +60,9 @@ type Snapshot struct {
 	Stats    Stats   `json:"stats"`
 }
 
-// Log is the request log: the last LogSize calls and the figures since start,
-// in memory only. A nil *Log ignores everything, so "no log" needs no checks.
+// Log is the request log of one client: the last LogSize calls and the figures
+// since start, in memory only. A nil *Log ignores everything and has an empty
+// snapshot, so "no log" needs no checks.
 type Log struct {
 	showText bool
 
@@ -86,16 +86,20 @@ func NewLog(size int, showText bool) *Log {
 }
 
 // Record adds one call. It is the one place that decides what text is kept: with
-// showText off every text field is dropped here, with it on the counterparty and
-// the communication are cut at 200 characters, so no caller can leak or bloat.
+// showText off every text-bearing field is dropped here, with it on each field
+// is copied and cut at 200 characters, so no caller can leak or bloat.
 func (l *Log) Record(e Entry) {
 	if l == nil {
 		return
 	}
 	if l.showText {
-		e.Counterparty, e.Communication = clip(e.Counterparty), clip(e.Communication)
+		fields := make(map[string]string, len(e.Fields))
+		for k, v := range e.Fields {
+			fields[k] = clip(v)
+		}
+		e.Fields = fields
 	} else {
-		e.Counterparty, e.Communication, e.AnswerID, e.AnswerPath, e.Candidates = "", "", "", "", 0
+		e.Fields, e.AnswerID, e.AnswerLabel, e.Options = nil, "", "", 0
 	}
 
 	l.mu.Lock()
@@ -140,6 +144,9 @@ func (l *Log) Count(kind string) {
 // Snapshot copies the entries (newest first) and the figures. today and dailyCap
 // come from the limiter and are passed through.
 func (l *Log) Snapshot(today, dailyCap int) Snapshot {
+	if l == nil {
+		l = NewLog(1, false)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := Snapshot{ShowText: l.showText, Entries: make([]Entry, 0, len(l.ring))}
@@ -158,4 +165,43 @@ func (l *Log) Snapshot(today, dailyCap int) Snapshot {
 		s.Stats.Counts[k] = v
 	}
 	return s
+}
+
+// LogSpec names a client's log and whether it keeps the text of each call.
+type LogSpec struct {
+	Name     string
+	ShowText bool
+}
+
+// Logs holds one request log per client, so no client's calls reach another's.
+type Logs struct {
+	names  []string
+	byName map[string]*Log
+}
+
+// NewLogs makes one log of size entries for each spec.
+func NewLogs(size int, specs []LogSpec) *Logs {
+	ls := &Logs{byName: make(map[string]*Log, len(specs))}
+	for _, s := range specs {
+		ls.names = append(ls.names, s.Name)
+		ls.byName[s.Name] = NewLog(size, s.ShowText)
+	}
+	return ls
+}
+
+// For returns the log of that client, nil (which ignores everything) for an
+// unknown name or a nil *Logs.
+func (ls *Logs) For(name string) *Log {
+	if ls == nil {
+		return nil
+	}
+	return ls.byName[name]
+}
+
+// Names lists the clients in the order of the specs.
+func (ls *Logs) Names() []string {
+	if ls == nil {
+		return nil
+	}
+	return append([]string(nil), ls.names...)
 }

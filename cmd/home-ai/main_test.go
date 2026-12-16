@@ -17,8 +17,13 @@ import (
 
 const (
 	key    = "sk-test-key-0123"
-	secret = "shared-secret-abc"
+	secret = "client-secret-abc"
 )
+
+// clients is the clients option with one client "saldo" holding secret.
+func clients(extra string) string {
+	return `"clients":[{"name":"saldo","secret":"` + secret + `","profile":"saldo-categorise"` + extra + `}]`
+}
 
 // start runs the add-on on two free ports (the API and the Ingress page) with the
 // given options file content. stop ends it and returns the log and what run returned.
@@ -83,8 +88,8 @@ func TestRunServesThroughTheProvider(t *testing.T) {
 		io.WriteString(w, `{"choices":[{"message":{"content":"{\"categoryId\":\"7\"}"}}]}`)
 	}))
 	defer provider.Close()
-	addr, _, limitPath, stop := start(t, `{"provider":"custom","model":"qwen","api_key":"`+key+`","shared_secret":"`+secret+`",`+
-		`"base_url":"`+provider.URL+`/v1","daily_limit":1}`)
+	addr, _, limitPath, stop := start(t, `{"provider":"custom","model":"qwen","api_key":"`+key+`",`+clients(`,"daily_limit":1`)+`,`+
+		`"base_url":"`+provider.URL+`/v1"}`)
 	base := "http://" + addr
 
 	if code, _ := call(t, "GET", base+"/healthz", "", ""); code != http.StatusOK {
@@ -104,7 +109,7 @@ func TestRunServesThroughTheProvider(t *testing.T) {
 	if code, _ := call(t, "POST", base+"/v1/classify", secret, classify); code != http.StatusTooManyRequests {
 		t.Errorf("second classify = %d, want the daily limit", code)
 	}
-	if raw, err := os.ReadFile(limitPath); err != nil || !strings.Contains(string(raw), `"count":1`) {
+	if raw, err := os.ReadFile(limitPath); err != nil || !strings.Contains(string(raw), `"counts":{"saldo":1}`) {
 		t.Errorf("limit file = %q, %v", raw, err)
 	}
 
@@ -112,8 +117,11 @@ func TestRunServesThroughTheProvider(t *testing.T) {
 	if err != nil {
 		t.Errorf("run = %v", err)
 	}
-	if !strings.Contains(logs, "qwen") || strings.Contains(logs, key) || strings.Contains(logs, secret) {
-		t.Errorf("log must name the model and hold no key or secret:\n%s", logs)
+	if !strings.Contains(logs, "qwen") || strings.Contains(logs, key) || strings.Contains(logs, secret) || strings.Contains(logs, "Bakkerij") {
+		t.Errorf("log must name the model and hold no key, secret or call text:\n%s", logs)
+	}
+	if strings.Contains(logs, "no clients are configured") {
+		t.Errorf("a warning about no clients while there is one:\n%s", logs)
 	}
 }
 
@@ -131,10 +139,29 @@ func TestRunWithoutProviderIsOff(t *testing.T) {
 }
 
 func TestRunRefusesBadOptions(t *testing.T) {
-	_, _, _, stop := start(t, `{"provider":"gemini","model":"m","shared_secret":"`+secret+`"}`) // no api_key
+	_, _, _, stop := start(t, `{"provider":"gemini","model":"m",`+clients("")+`}`) // no api_key
 	logs, err := stop()
 	if err == nil || !strings.Contains(err.Error(), "api_key") || strings.Contains(err.Error()+logs, secret) {
 		t.Errorf("run = %v, logs %q", err, logs)
+	}
+
+	t.Run("two clients with one secret", func(t *testing.T) {
+		_, _, _, stop := start(t, `{"clients":[{"name":"a","secret":"`+secret+`","profile":"saldo-categorise"},{"name":"b","secret":"`+secret+`","profile":"saldo-categorise"}]}`)
+		logs, err := stop()
+		if err == nil || !strings.Contains(err.Error(), "clients[1].secret") || strings.Contains(err.Error()+logs, secret) {
+			t.Errorf("run = %v, logs %q", err, logs)
+		}
+	})
+}
+
+func TestRunWarnsWhenAProviderHasNoClients(t *testing.T) {
+	addr, _, _, stop := start(t, `{"provider":"custom","model":"qwen","base_url":"http://127.0.0.1:9/v1","shared_secret":"`+secret+`"}`)
+	if code, _ := call(t, "GET", "http://"+addr+"/v1/status", secret, ""); code != http.StatusUnauthorized {
+		t.Errorf("status with the old shared secret = %d, want 401", code)
+	}
+	logs, err := stop()
+	if err != nil || strings.Count(logs, "no clients are configured: nobody can call the gateway") != 1 || strings.Contains(logs, secret) {
+		t.Errorf("run = %v, logs:\n%s", err, logs)
 	}
 }
 
@@ -142,7 +169,7 @@ func TestRunRefusesBadOptions(t *testing.T) {
 // Supervisor, so the page refuses it: what is checked here is the wiring, the
 // guards themselves are tested in the gateway package.
 func TestRunServesTheIngressPageOnItsOwnPort(t *testing.T) {
-	addr, ingress, _, stop := start(t, `{"provider":"custom","model":"qwen","shared_secret":"`+secret+`","base_url":"http://127.0.0.1:9/v1","show_requests":true}`)
+	addr, ingress, _, stop := start(t, `{"provider":"custom","model":"qwen",`+clients(`,"show_requests":true`)+`,"base_url":"http://127.0.0.1:9/v1"}`)
 
 	for _, path := range []string{"/", "/app.js", "/app.css", "/api/log", "/nothing"} {
 		if code, body := call(t, "GET", "http://"+ingress+path, "", ""); code != http.StatusForbidden || strings.Contains(body, "Home AI") {

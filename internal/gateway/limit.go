@@ -9,29 +9,29 @@ import (
 	"time"
 )
 
-// ErrDailyLimit means today's cap of provider calls is used up.
+// ErrDailyLimit means a client's cap of provider calls for today is used up.
 var ErrDailyLimit = errors.New("daily limit reached")
 
-// Limiter counts provider calls per day and keeps the count in a small file,
-// so a restart does not hand out a fresh cap.
+// Limiter counts provider calls per client and per local day, and keeps the
+// counts in a small file, so a restart does not hand out a fresh cap. A client
+// is its name: renaming it starts a fresh count.
 type Limiter struct {
 	mu    sync.Mutex
 	path  string
-	max   int
 	now   func() time.Time
 	state limitState
 }
 
 type limitState struct {
-	Date  string `json:"date"`
-	Count int    `json:"count"`
+	Date   string         `json:"date"`
+	Counts map[string]int `json:"counts"`
 }
 
-// NewLimiter loads the count from path. A missing, unreadable or corrupt file
-// starts at zero: the file only holds a counter, so a fresh day's budget is the
+// NewLimiter loads the counts from path. A missing, unreadable or corrupt file
+// starts at zero: the file only holds counters, so a fresh day's budget is the
 // safe default over refusing to start.
-func NewLimiter(path string, max int, now func() time.Time) *Limiter {
-	l := &Limiter{path: path, max: max, now: now}
+func NewLimiter(path string, now func() time.Time) *Limiter {
+	l := &Limiter{path: path, now: now}
 	if raw, err := os.ReadFile(path); err == nil {
 		if json.Unmarshal(raw, &l.state) != nil {
 			l.state = limitState{}
@@ -40,20 +40,22 @@ func NewLimiter(path string, max int, now func() time.Time) *Limiter {
 	return l
 }
 
-// Take uses one call of today's cap, or returns ErrDailyLimit. The new count is
-// on disk before it returns; if saving fails the call is not counted and the
-// error is returned, so the cap is never exceeded by a restart.
-func (l *Limiter) Take() error {
+// Take uses one of client's max calls of today, or returns ErrDailyLimit. The
+// new count is on disk before it returns; if saving fails the call is not
+// counted and the error is returned, so the cap is never exceeded by a restart.
+func (l *Limiter) Take(client string, max int) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	next := limitState{Date: l.now().Format("2006-01-02"), Count: l.state.Count}
-	if next.Date != l.state.Date {
-		next.Count = 0
+	next := limitState{Date: l.now().Format("2006-01-02"), Counts: map[string]int{}}
+	if next.Date == l.state.Date {
+		for k, v := range l.state.Counts {
+			next.Counts[k] = v
+		}
 	}
-	if next.Count >= l.max {
+	if next.Counts[client] >= max {
 		return ErrDailyLimit
 	}
-	next.Count++
+	next.Counts[client]++
 	if err := l.save(next); err != nil {
 		return err
 	}
@@ -61,15 +63,16 @@ func (l *Limiter) Take() error {
 	return nil
 }
 
-// Today reads the calls used today and the cap, for the statistics page. It
-// counts nothing: Take stays the only way to use a call.
-func (l *Limiter) Today() (used, max int) {
+// Today reads client's calls used today and passes its cap through, for the
+// status and the statistics page. It counts nothing: Take stays the only way
+// to use a call.
+func (l *Limiter) Today(client string, max int) (used, cap int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.state.Date != l.now().Format("2006-01-02") {
-		return 0, l.max
+		return 0, max
 	}
-	return l.state.Count, l.max
+	return l.state.Counts[client], max
 }
 
 // save writes through a temp file and a rename so a crash leaves the old count

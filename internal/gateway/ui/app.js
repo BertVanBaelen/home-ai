@@ -78,7 +78,7 @@ function renderAnswer(e, o) {
   const a = el("div");
   a.append(el("div", "k", "Antwoord"));
   if (e.outcome === "answered") {
-    a.append(el("div", "big", e.answerPath || DASH), el("div", "muted small", "categorie " + (e.answerId || DASH)));
+    a.append(el("div", "big", e.answerLabel || DASH), el("div", "muted small", "categorie " + (e.answerId || DASH)));
   } else {
     a.append(el("div", "text", o.answer || DASH));
   }
@@ -87,9 +87,10 @@ function renderAnswer(e, o) {
 
 function renderQuestion(e) {
   const q = el("div");
-  const n = e.candidates || 0;
-  q.append(el("div", "k", "Vraag"), el("div", "big", e.counterparty || DASH));
-  q.append(el("div", e.communication ? "text" : "text muted", e.communication || "geen mededeling"));
+  const f = e.fields || {};
+  const n = e.options || 0;
+  q.append(el("div", "k", "Vraag"), el("div", "big", f.counterparty || DASH));
+  q.append(el("div", f.communication ? "text" : "text muted", f.communication || "geen mededeling"));
   q.append(el("div", "muted small", n + (n === 1 ? " categorie" : " categorieën") + " aangeboden"));
   return q;
 }
@@ -98,7 +99,7 @@ function renderCard(e, showText) {
   const o = OUTCOMES[e.outcome] || { label: String(e.outcome), tone: "none" };
   const card = el("article", "card");
   const head = el("header");
-  head.append(el("span", null, when(e.at) + " · " + (DIRECTIONS[e.direction] || DASH)), el("span", "badge " + o.tone, o.label));
+  head.append(el("span", null, when(e.at) + " · " + (DIRECTIONS[(e.fields || {}).direction] || DASH)), el("span", "badge " + o.tone, o.label));
   card.append(head);
   if (showText) {
     const qa = el("div", "qa");

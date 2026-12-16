@@ -15,22 +15,27 @@ import (
 	"time"
 )
 
-const testSecret = "shared-secret-abc"
+const testSecret = "shared-secret-abc" // the secret of the rig's one client, "saldo"
 
 // rig is a handler on top of a counting fake provider and a captured log.
 type rig struct {
-	h     http.Handler
-	p     *Provider // nil: the add-on is off
-	l     *Limiter
-	rl    *Log // the request log the handler writes to
-	log   *bytes.Buffer
-	calls *atomic.Int32 // requests that reached the provider
+	h       http.Handler
+	clients []Client
+	p       *Provider // nil: the add-on is off
+	l       *Limiter
+	logs    *Logs
+	rl      *Log // the request log of the first client
+	log     *bytes.Buffer
+	calls   *atomic.Int32 // requests that reached the provider
 }
 
-// newRig builds a handler with a daily cap; a nil prov means the add-on is off.
+// newRig builds a handler with one client "saldo" with the given daily cap; a
+// nil prov means the add-on is off.
 func newRig(t *testing.T, cap int, prov http.HandlerFunc) *rig {
 	t.Helper()
-	g := &rig{log: &bytes.Buffer{}, calls: &atomic.Int32{}, rl: NewLog(LogSize, false)}
+	g := &rig{log: &bytes.Buffer{}, calls: &atomic.Int32{},
+		clients: []Client{{Name: "saldo", Secret: testSecret, Profile: "saldo-categorise", DailyLimit: cap}}}
+	g.setLogs(false)
 	if prov != nil {
 		pr := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			g.calls.Add(1)
@@ -39,18 +44,31 @@ func newRig(t *testing.T, cap int, prov http.HandlerFunc) *rig {
 		g.p = &pr
 	}
 	now := func() time.Time { return time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC) }
-	g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "limit.json"), cap, now))
+	g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "limit.json"), now))
 	return g
+}
+
+// setLogs starts a fresh request log per client.
+func (g *rig) setLogs(showText bool) {
+	specs := make([]LogSpec, len(g.clients))
+	for i, c := range g.clients {
+		specs[i] = LogSpec{Name: c.Name, ShowText: showText}
+	}
+	g.logs = NewLogs(LogSize, specs)
+	g.rl = nil
+	if len(g.clients) > 0 {
+		g.rl = g.logs.For(g.clients[0].Name)
+	}
 }
 
 func (g *rig) withLimiter(l *Limiter) {
 	g.l = l
-	g.h = NewHandler(testSecret, g.p, l, slog.New(slog.NewTextHandler(g.log, nil)), g.rl)
+	g.h = NewHandler(g.clients, g.p, l, slog.New(slog.NewTextHandler(g.log, nil)), g.logs)
 }
 
-// withText starts a fresh request log that keeps the text of each call.
+// withText starts fresh request logs that keep the text of each call.
 func (g *rig) withText() {
-	g.rl = NewLog(LogSize, true)
+	g.setLogs(true)
 	g.withLimiter(g.l)
 }
 
@@ -106,6 +124,15 @@ func TestHandlerAuth(t *testing.T) {
 			if code != http.StatusUnauthorized || got != `{"error":"unauthorized"}` {
 				t.Errorf("%s %s with %s: got %d %s", rt.method, rt.path, name, code, got)
 			}
+			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(body))
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			rec := httptest.NewRecorder()
+			g.h.ServeHTTP(rec, req)
+			if rec.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("%s %s with %s: WWW-Authenticate %q", rt.method, rt.path, name, rec.Header().Get("WWW-Authenticate"))
+			}
 		}
 		// Another scheme with the right secret in it is still no bearer token.
 		req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(body))
@@ -133,9 +160,9 @@ func TestHandlerAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("an empty configured secret accepts nobody", func(t *testing.T) {
-		h := NewHandler("", nil, NewLimiter(filepath.Join(t.TempDir(), "l.json"), 1, time.Now), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
-		for _, auth := range []string{"Bearer ", "Bearer", ""} {
+	t.Run("no clients accepts nobody", func(t *testing.T) {
+		h := NewHandler(nil, nil, NewLimiter(filepath.Join(t.TempDir(), "l.json"), time.Now), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+		for _, auth := range []string{"Bearer ", "Bearer", "", "Bearer " + testSecret} {
 			req := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
 			if auth != "" {
 				req.Header.Set("Authorization", auth)
@@ -252,7 +279,7 @@ func TestClassifyDailyLimit(t *testing.T) {
 func TestClassifyLimiterFails(t *testing.T) {
 	g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
 	// A counter file in a folder that does not exist cannot be saved.
-	g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), 10, time.Now))
+	g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), time.Now))
 	code, got := g.classify(classifyJSON(t, nil))
 	if code != http.StatusInternalServerError || got != `{"error":"internal"}` {
 		t.Fatalf("got %d %s", code, got)
@@ -287,8 +314,9 @@ func TestClassifyProviderDown(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv.Close()
-		rl := NewLog(LogSize, false)
-		h := NewHandler(testSecret, &p, NewLimiter(filepath.Join(t.TempDir(), "l.json"), 5, time.Now), slog.New(slog.NewTextHandler(io.Discard, nil)), rl)
+		logs := NewLogs(LogSize, []LogSpec{{Name: "saldo"}})
+		clients := []Client{{Name: "saldo", Secret: testSecret, Profile: "saldo-categorise", DailyLimit: 5}}
+		h := NewHandler(clients, &p, NewLimiter(filepath.Join(t.TempDir(), "l.json"), time.Now), slog.New(slog.NewTextHandler(io.Discard, nil)), logs)
 		req := httptest.NewRequest(http.MethodPost, "/v1/classify", strings.NewReader(classifyJSON(t, nil)))
 		req.Header.Set("Authorization", "Bearer "+testSecret)
 		rec := httptest.NewRecorder()
@@ -296,7 +324,7 @@ func TestClassifyProviderDown(t *testing.T) {
 		if rec.Code != http.StatusBadGateway || strings.TrimSpace(rec.Body.String()) != `{"error":"provider"}` {
 			t.Fatalf("got %d %s", rec.Code, rec.Body)
 		}
-		if e := rl.Snapshot(0, 0).Entries; len(e) != 1 || e[0].Outcome != "provider_error" {
+		if e := logs.For("saldo").Snapshot(0, 0).Entries; len(e) != 1 || e[0].Outcome != "provider_error" {
 			t.Errorf("unreachable provider: log = %+v, want one provider_error", e)
 		}
 	})
@@ -351,19 +379,26 @@ func TestStatus(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("got %d %s", code, got)
 	}
-	var st map[string]any
-	if err := json.Unmarshal([]byte(got), &st); err != nil {
-		t.Fatal(err)
+	want := `{"contract":1,"enabled":true,"ready":true,"provider":"custom","model":"test-model","leavesNetwork":false,` +
+		`"client":"saldo","profile":"saldo-categorise","kind":"choose","limit":{"perDay":10,"usedToday":0}}`
+	if got != want {
+		t.Errorf("status = %s\nwant %s", got, want)
 	}
-	want := map[string]any{"enabled": true, "provider": "custom", "model": "test-model", "leavesNetwork": false, "ready": true}
-	if len(st) != len(want) {
-		t.Errorf("status = %s, want exactly %v", got, want)
+	// usedToday follows the limiter.
+	g.classify(classifyJSON(t, nil))
+	g.classify(classifyJSON(t, nil))
+	if _, got = g.do(http.MethodGet, "/v1/status", testSecret, ""); !strings.Contains(got, `"limit":{"perDay":10,"usedToday":2}`) {
+		t.Errorf("status after two calls = %s", got)
 	}
-	for k, v := range want {
-		if st[k] != v {
-			t.Errorf("status[%s] = %v, want %v", k, st[k], v)
+
+	t.Run("off: provider and model empty, the client part unchanged", func(t *testing.T) {
+		g := newRig(t, 300, nil)
+		want := `{"contract":1,"enabled":false,"ready":false,"provider":"","model":"","leavesNetwork":false,` +
+			`"client":"saldo","profile":"saldo-categorise","kind":"choose","limit":{"perDay":300,"usedToday":0}}`
+		if _, got := g.do(http.MethodGet, "/v1/status", testSecret, ""); got != want {
+			t.Errorf("status = %s\nwant %s", got, want)
 		}
-	}
+	})
 }
 
 func TestNothingLeaks(t *testing.T) {
@@ -426,14 +461,14 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 		}
 	}
 	cases := []struct {
-		name       string
-		prov       http.HandlerFunc
-		timeout    time.Duration // provider client timeout, 0 keeps the default
-		wantStatus int
-		outcome    string
-		answerID   string
-		answerPath string
-		tokens     bool
+		name        string
+		prov        http.HandlerFunc
+		timeout     time.Duration // provider client timeout, 0 keeps the default
+		wantStatus  int
+		outcome     string
+		answerID    string
+		answerLabel string
+		tokens      bool
 	}{
 		{"answered", reply(withUsage(`{"categoryId":"2"}`, usage)), 0, 200, "answered", "2", "Eten > Supermarkt", true},
 		{"none", reply(withUsage(`{"categoryId":"none"}`, usage)), 0, 200, "none", "", "", true},
@@ -459,12 +494,12 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 				t.Fatalf("entries = %+v, want one", e)
 			}
 			got := e[0]
-			if got.Outcome != c.outcome || got.AnswerID != c.answerID || got.AnswerPath != c.answerPath {
-				t.Errorf("entry = %+v, want outcome %s, answer %q %q", got, c.outcome, c.answerID, c.answerPath)
+			if got.Outcome != c.outcome || got.AnswerID != c.answerID || got.AnswerLabel != c.answerLabel {
+				t.Errorf("entry = %+v, want outcome %s, answer %q %q", got, c.outcome, c.answerID, c.answerLabel)
 			}
 			// The model is what the add-on is configured with, the same text Saldo stores.
-			if got.Model != "custom/test-model" || got.Direction != "out" || got.Candidates != 3 {
-				t.Errorf("model %q, direction %q, candidates %d", got.Model, got.Direction, got.Candidates)
+			if got.Model != "custom/test-model" || got.Fields["direction"] != "out" || got.Options != 3 {
+				t.Errorf("model %q, fields %v, options %d", got.Model, got.Fields, got.Options)
 			}
 			if got.At.IsZero() || time.Since(got.At) > time.Minute {
 				t.Errorf("At = %v", got.At)
@@ -490,7 +525,7 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 		if len(e) != 2 || e[0].Outcome != "daily_limit" || e[1].Outcome != "answered" {
 			t.Fatalf("entries = %+v, want daily_limit over answered", e)
 		}
-		if e[0].Millis != 0 || e[0].TokensIn != nil || e[0].TokensOut != nil || e[0].Model != "custom/test-model" || e[0].Direction != "in" {
+		if e[0].Millis != 0 || e[0].TokensIn != nil || e[0].TokensOut != nil || e[0].Model != "custom/test-model" || e[0].Fields["direction"] != "in" {
 			t.Errorf("daily_limit entry = %+v", e[0])
 		}
 		if n := g.calls.Load(); n != 1 {
@@ -514,7 +549,7 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 
 	t.Run("a call the limiter could not count is no entry", func(t *testing.T) {
 		g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
-		g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), 10, time.Now))
+		g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), time.Now))
 		if code, _ := g.classify(classifyJSON(t, nil)); code != http.StatusInternalServerError {
 			t.Fatalf("status = %d", code)
 		}
@@ -525,11 +560,12 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 
 	t.Run("newest first, one entry per call", func(t *testing.T) {
 		g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+		g.withText()
 		for _, dir := range []string{"in", "out", "in"} {
 			g.classify(classifyJSON(t, func(r *Request) { r.Direction = dir }))
 		}
 		e := g.entries()
-		if len(e) != 3 || e[0].Direction != "in" || e[1].Direction != "out" || e[2].Direction != "in" || e[0].At.Before(e[2].At) {
+		if len(e) != 3 || e[0].Fields["direction"] != "in" || e[1].Fields["direction"] != "out" || e[2].Fields["direction"] != "in" || e[0].At.Before(e[2].At) {
 			t.Errorf("entries = %+v", e)
 		}
 	})
@@ -553,7 +589,7 @@ func TestClassifyLogText(t *testing.T) {
 			}
 		}
 		e := s.Entries[0]
-		if s.ShowText || e.Outcome != "answered" || e.Candidates != 0 || e.AnswerID != "" {
+		if s.ShowText || e.Outcome != "answered" || e.Options != 0 || e.AnswerID != "" || e.Fields != nil {
 			t.Errorf("snapshot = %+v", s)
 		}
 	})
@@ -563,7 +599,8 @@ func TestClassifyLogText(t *testing.T) {
 		g.withText()
 		g.classify(body)
 		e := g.entries()[0]
-		if e.Counterparty != cpty || e.Communication != comm || e.Candidates != 3 || e.AnswerID != "3" || e.AnswerPath != "Vervoer > Brandstof" {
+		if e.Fields["counterparty"] != cpty || e.Fields["communication"] != comm || e.Fields["direction"] != "out" || len(e.Fields) != 3 ||
+			e.Options != 3 || e.AnswerID != "3" || e.AnswerLabel != "Vervoer > Brandstof" {
 			t.Errorf("entry = %+v", e)
 		}
 	})
@@ -578,10 +615,10 @@ func TestClassifyLogText(t *testing.T) {
 			t.Fatalf("got %d %s", code, got)
 		}
 		e := g.entries()[0]
-		if n := len([]rune(e.Counterparty)); n != 200 {
+		if n := len([]rune(e.Fields["counterparty"])); n != 200 {
 			t.Errorf("counterparty has %d characters", n)
 		}
-		if n := len([]rune(e.Communication)); n != 200 {
+		if n := len([]rune(e.Fields["communication"])); n != 200 {
 			t.Errorf("communication has %d characters", n)
 		}
 	})
@@ -591,7 +628,7 @@ func TestClassifyLogText(t *testing.T) {
 		g.withText()
 		g.classify(body)
 		g.classify(body)
-		if e := g.entries()[0]; e.Outcome != "daily_limit" || e.Counterparty != cpty || e.AnswerPath != "" {
+		if e := g.entries()[0]; e.Outcome != "daily_limit" || e.Fields["counterparty"] != cpty || e.AnswerLabel != "" {
 			t.Errorf("entry = %+v", e)
 		}
 	})
@@ -638,7 +675,7 @@ func TestRefusedRequestsAreOnlyCounted(t *testing.T) {
 
 func TestHandlerWithoutRequestLog(t *testing.T) {
 	g := newRig(t, 1, reply(completion(`{"categoryId":"1"}`)))
-	g.rl = nil // no log at all: NewHandler(..., nil)
+	g.logs = nil // no log at all: NewHandler(..., nil)
 	g.withLimiter(g.l)
 	if code, got := g.classify(classifyJSON(t, nil)); code != http.StatusOK || got != `{"categoryId":1}` {
 		t.Fatalf("classify: %d %s", code, got)

@@ -29,15 +29,20 @@ var appCSS []byte
 // (the page), GET /app.js (its script), GET /app.css (its styles) and GET
 // /api/log (the snapshot as JSON), and nothing else: no classify route, no health check. Every caller but the
 // Supervisor's address gets 403 before anything else happens; the address is the
-// host part of the connection, never a header. rl and l must be set.
-func NewUIHandler(rl *Log, l *Limiter) http.Handler {
+// host part of the connection, never a header. l must be set.
+func NewUIHandler(logs *Logs, l *Limiter, clients []Client) http.Handler {
+	// shortcut: the page shows the first client only, with no clients an empty snapshot; Task 5 adds a client selector.
+	var first Client
+	if len(clients) > 0 {
+		first = clients[0]
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveBytes("text/html; charset=utf-8", indexHTML))
 	mux.HandleFunc("GET /app.js", serveBytes("text/javascript; charset=utf-8", appJS))
 	mux.HandleFunc("GET /app.css", serveBytes("text/css; charset=utf-8", appCSS))
 	mux.HandleFunc("GET /api/log", func(w http.ResponseWriter, r *http.Request) {
-		used, max := l.Today()
-		writeJSON(w, http.StatusOK, rl.Snapshot(used, max))
+		used, max := l.Today(first.Name, first.DailyLimit)
+		writeJSON(w, http.StatusOK, logs.For(first.Name).Snapshot(used, max))
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if host, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || host != supervisorAddr {
