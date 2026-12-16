@@ -1,0 +1,22 @@
+configuration:
+  provider:
+    name: Aanbieder
+    description: Welke AI-aanbieder de suggesties maakt - gemini, openai of custom (elke OpenAI-compatibele server). Leeg laat de add-on uit staan, en er wordt niets verstuurd.
+  api_key:
+    name: API-sleutel
+    description: De sleutel van je aanbieder. Verplicht voor gemini en openai; bij custom alleen als je server er een vraagt.
+  model:
+    name: Model
+    description: De naam van het model zoals je aanbieder die noemt. Kies een vaste versie, geen alias zoals "-latest" - bij een ander model vraagt Saldo opnieuw.
+  base_url:
+    name: Adres van de server
+    description: Alleen voor custom - het adres van je OpenAI-compatibele server tot en met /v1, bijvoorbeeld http://ollama:11434/v1. Gewoon http mag alleen op je eigen netwerk; daarbuiten https.
+  shared_secret:
+    name: Gedeeld geheim
+    description: Een lange willekeurige tekst van minstens 16 tekens. Ze moet exact gelijk zijn aan ai_secret in de opties van Saldo; zonder dat weigert deze add-on elke vraag.
+  daily_limit:
+    name: Dagelijkse limiet
+    description: Het hoogste aantal vragen per dag aan de aanbieder, van 1 tot 5000 (standaard 300). Een kostenrem - is hij bereikt, dan wachten de overige rijen tot morgen.
+  show_requests:
+    name: Tekst tonen op de logpagina
+    description: Standaard uit. Aan - de pagina "Home AI" in de zijbalk toont ook de tegenpartij, de mededeling (al afgeschermd door Saldo) en het gekozen antwoord van elke vraag. Die tekst blijft alleen in het geheugen en verdwijnt bij een herstart. Namen van personen in vrije tekst kunnen erin staan. Herstart de add-on na een wijziging.

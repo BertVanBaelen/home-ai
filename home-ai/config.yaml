@@ -1,0 +1,48 @@
+# Home Assistant add-on definition. The version stays 0.1.0-dev (the release
+# policy's way to merge without releasing) until the owner has checked the
+# add-on on the real server; the release workflow publishes
+# ghcr.io/<owner>/home-ai:<version> for it.
+name: Home AI
+version: "0.1.0-dev"
+slug: home-ai
+description: Stelt een categorie voor bij nieuwe tegenpartijen in Saldo, via de AI-aanbieder die je zelf kiest.
+url: https://github.com/BertVanBaelen/home-ai
+arch:
+  - amd64
+  - aarch64
+image: ghcr.io/bertvanbaelen/home-ai
+init: false
+startup: application
+boot: auto
+watchdog: http://[HOST]:[PORT:8099]/healthz
+
+# The request page in Home Assistant's sidebar (Ingress, port 8100). Only Home
+# Assistant administrators open it, and the add-on answers only the Supervisor on
+# that port. It shows the last 200 calls, kept in memory.
+ingress: true
+ingress_port: 8100
+panel_icon: mdi:robot-outline
+panel_title: Home AI
+panel_admin: true
+
+# Not published on the host: Saldo reaches this add-on over Home Assistant's
+# internal network. (The Ingress port needs no entry here.)
+ports:
+  8099/tcp: null
+
+# No provider is chosen by default: the add-on is off until you pick one, and
+# nothing is sent anywhere before that.
+options:
+  daily_limit: 300
+  show_requests: false
+
+# api_key and shared_secret are passwords: the add-on never writes them to the log.
+# shared_secret has at least 16 characters (password(16,): no upper bound); the add-on checks it again at start.
+schema:
+  provider: list(gemini|openai|custom)?
+  api_key: password?
+  model: str?
+  base_url: url?
+  shared_secret: password(16,)?
+  daily_limit: int(1,5000)
+  show_requests: bool?

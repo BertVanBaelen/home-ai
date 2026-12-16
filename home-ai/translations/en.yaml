@@ -1,0 +1,22 @@
+configuration:
+  provider:
+    name: Provider
+    description: Which AI provider makes the suggestions - gemini, openai or custom (any OpenAI-compatible server). Empty keeps the add-on off, and nothing is sent anywhere.
+  api_key:
+    name: API key
+    description: The key of your provider. Required for gemini and openai; for custom only if your server asks for one.
+  model:
+    name: Model
+    description: The model name as your provider lists it. Give a fixed version, not an alias such as "-latest" - Saldo asks again when the model changes.
+  base_url:
+    name: Server address
+    description: Only for custom - the address of your OpenAI-compatible server up to and including /v1, for example http://ollama:11434/v1. Plain http is only accepted on your own network; anywhere else use https.
+  shared_secret:
+    name: Shared secret
+    description: A long random text of at least 16 characters. It must be exactly the same as ai_secret in Saldo's options; without it this add-on refuses every question.
+  daily_limit:
+    name: Daily limit
+    description: The most questions to the provider per day, from 1 to 5000 (default 300). A cost stop - when it is used up, the remaining rows wait until tomorrow.
+  show_requests:
+    name: Show text on the request page
+    description: Off by default. On - the "Home AI" page in the sidebar also shows the counterparty, the communication (already masked by Saldo) and the chosen answer of each question. That text stays in memory only and is gone after a restart. Names of people in free text can appear in it. Restart the add-on after a change.

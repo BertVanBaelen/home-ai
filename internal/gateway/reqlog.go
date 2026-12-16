@@ -1,0 +1,161 @@
+package gateway
+
+import (
+	"sync"
+	"time"
+)
+
+// LogSize is how many calls the request log keeps for the page.
+const LogSize = 200
+
+// The outcomes of a call, as they appear in the log and on the page.
+const (
+	outAnswered      = "answered"       // the provider picked a candidate
+	outNone          = "none"           // the provider answered "none"
+	outRejected      = "rejected"       // the provider answered something that is no candidate ID
+	outDailyLimit    = "daily_limit"    // refused with 429, the provider was not called
+	outProviderError = "provider_error" // the provider failed
+	outTimeout       = "timeout"        // the provider did not answer in time
+)
+
+// The two kinds of refused request that are counted and never listed.
+const (
+	kindAuthFailed = "auth_failed"
+	kindBadRequest = "bad_request"
+)
+
+// Entry is one call. The text fields are empty when the log keeps no text.
+type Entry struct {
+	At        time.Time `json:"at"`
+	Direction string    `json:"direction"`
+	Outcome   string    `json:"outcome"`
+	Model     string    `json:"model"` // provider/model, as Saldo stores it
+	TokensIn  *int      `json:"tokensIn,omitempty"`
+	TokensOut *int      `json:"tokensOut,omitempty"`
+	Millis    int64     `json:"millis"` // the provider call only, 0 when it was not made
+
+	Counterparty  string `json:"counterparty,omitempty"`
+	Communication string `json:"communication,omitempty"`
+	AnswerID      string `json:"answerId,omitempty"`
+	AnswerPath    string `json:"answerPath,omitempty"`
+	Candidates    int    `json:"candidates,omitempty"`
+}
+
+// Stats are the figures since the add-on started. They hold no text.
+type Stats struct {
+	CallsToday int            `json:"callsToday"` // from the limiter, which survives a restart
+	DailyCap   int            `json:"dailyCap"`
+	Calls      int            `json:"calls"` // calls that reached the provider
+	AvgMillis  int64          `json:"avgMillis"`
+	MaxMillis  int64          `json:"maxMillis"`
+	TokensIn   int            `json:"tokensIn"`
+	TokensOut  int            `json:"tokensOut"`
+	NoUsage    int            `json:"noUsage"` // answers that came without a full usage figure
+	Counts     map[string]int `json:"counts"`  // per outcome, plus auth_failed and bad_request
+}
+
+// Snapshot is what the page shows.
+type Snapshot struct {
+	ShowText bool    `json:"showText"`
+	Entries  []Entry `json:"entries"` // newest first
+	Stats    Stats   `json:"stats"`
+}
+
+// Log is the request log: the last LogSize calls and the figures since start,
+// in memory only. A nil *Log ignores everything, so "no log" needs no checks.
+type Log struct {
+	showText bool
+
+	mu        sync.Mutex
+	ring      []Entry // grows to its size, then the oldest slot is overwritten
+	size      int
+	next      int // the slot the next entry takes once the ring is full
+	calls     int
+	sumMillis int64
+	maxMillis int64
+	tokensIn  int
+	tokensOut int
+	noUsage   int
+	counts    map[string]int
+}
+
+// NewLog keeps the last size calls (at least one). Only when showText is true
+// does it keep what the row said.
+func NewLog(size int, showText bool) *Log {
+	return &Log{showText: showText, size: max(size, 1), counts: map[string]int{}}
+}
+
+// Record adds one call. It is the one place that decides what text is kept: with
+// showText off every text field is dropped here, with it on the counterparty and
+// the communication are cut at 200 characters, so no caller can leak or bloat.
+func (l *Log) Record(e Entry) {
+	if l == nil {
+		return
+	}
+	if l.showText {
+		e.Counterparty, e.Communication = clip(e.Counterparty), clip(e.Communication)
+	} else {
+		e.Counterparty, e.Communication, e.AnswerID, e.AnswerPath, e.Candidates = "", "", "", "", 0
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.ring) < l.size {
+		l.ring = append(l.ring, e)
+	} else {
+		l.ring[l.next] = e
+		l.next = (l.next + 1) % l.size
+	}
+	l.counts[e.Outcome]++
+	if e.Outcome == outDailyLimit {
+		return // the provider was never asked: no duration, no tokens
+	}
+	l.calls++
+	l.sumMillis += e.Millis
+	l.maxMillis = max(l.maxMillis, e.Millis)
+	if e.Outcome == outAnswered || e.Outcome == outNone || e.Outcome == outRejected {
+		if e.TokensIn != nil {
+			l.tokensIn += *e.TokensIn
+		}
+		if e.TokensOut != nil {
+			l.tokensOut += *e.TokensOut
+		}
+		if e.TokensIn == nil || e.TokensOut == nil {
+			l.noUsage++
+		}
+	}
+}
+
+// Count notes a refused request that is not listed: kind is auth_failed or
+// bad_request, anything else is ignored.
+func (l *Log) Count(kind string) {
+	if l == nil || (kind != kindAuthFailed && kind != kindBadRequest) {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.counts[kind]++
+}
+
+// Snapshot copies the entries (newest first) and the figures. today and dailyCap
+// come from the limiter and are passed through.
+func (l *Log) Snapshot(today, dailyCap int) Snapshot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := Snapshot{ShowText: l.showText, Entries: make([]Entry, 0, len(l.ring))}
+	// Before the ring is full next is 0, so the newest is the last slot.
+	for i := range l.ring {
+		s.Entries = append(s.Entries, l.ring[(l.next-1-i+len(l.ring))%len(l.ring)])
+	}
+	s.Stats = Stats{
+		CallsToday: today, DailyCap: dailyCap, Calls: l.calls, MaxMillis: l.maxMillis,
+		TokensIn: l.tokensIn, TokensOut: l.tokensOut, NoUsage: l.noUsage, Counts: make(map[string]int, len(l.counts)),
+	}
+	if l.calls > 0 {
+		s.Stats.AvgMillis = l.sumMillis / int64(l.calls)
+	}
+	for k, v := range l.counts {
+		s.Stats.Counts[k] = v
+	}
+	return s
+}

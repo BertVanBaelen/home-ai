@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Home AI</title>
+<link rel="stylesheet" href="./app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Home AI</h1>
+  <div class="actions">
+    <span id="updated" class="muted"></span>
+    <button id="refresh" type="button">Vernieuwen</button>
+  </div>
+</header>
+<main>
+  <noscript><p class="notice">Deze pagina heeft JavaScript nodig.</p></noscript>
+  <p id="notice" class="notice" role="status"></p>
+  <section id="stats" class="stats" aria-label="Statistieken"></section>
+  <h2>Laatste vragen</h2>
+  <p class="muted">Maximaal 200, nieuwste bovenaan. Alleen in het geheugen van de add-on: een herstart wist ze.</p>
+  <section id="list" aria-label="Laatste vragen"></section>
+</main>
+<script src="./app.js"></script>
+</body>
+</html>

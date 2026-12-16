@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+# Home AI add-on image for amd64 and arm64. Build it from the repository root:
+#   docker build -f home-ai/Dockerfile .
+# The Go gateway is cross-compiled on the build machine, so no emulation is needed.
+# The base images are pinned by digest (the multi-arch index);
+# Dependabot's docker ecosystem keeps them current.
+
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS server
+ARG TARGETOS TARGETARCH
+ARG VERSION=dev
+WORKDIR /src
+# The gateway uses the standard library only, so there is no module to download first.
+COPY go.mod ./
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/home-ai ./cmd/home-ai
+
+FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+ARG VERSION=dev
+# ca-certificates: https to the provider. tzdata: the daily cap starts a new day at local midnight.
+RUN apk add --no-cache ca-certificates tzdata
+COPY --from=server /out/home-ai /usr/local/bin/home-ai
+
+ENV TZ=Europe/Brussels
+EXPOSE 8099
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/usr/local/bin/home-ai", "healthcheck"]
+
+LABEL org.opencontainers.image.title="Home AI" \
+      org.opencontainers.image.description="Category suggestions for Saldo through an AI provider of your choice" \
+      org.opencontainers.image.source="https://github.com/BertVanBaelen/home-ai" \
+      org.opencontainers.image.version="${VERSION}" \
+      io.hass.type="addon" \
+      io.hass.version="${VERSION}"
+
+ENTRYPOINT ["/usr/local/bin/home-ai"]
+CMD ["serve"]
