@@ -1,0 +1,27 @@
+{
+  "name": "status_off",
+  "summary": "Status when no provider is chosen: not enabled, not ready, the limit still shown.",
+  "method": "GET",
+  "path": "/v1/status",
+  "auth": "client",
+  "request": null,
+  "state": {
+    "off": true
+  },
+  "status": 200,
+  "response": {
+    "contract": 1,
+    "enabled": false,
+    "ready": false,
+    "provider": "",
+    "model": "",
+    "leavesNetwork": false,
+    "client": "saldo",
+    "profile": "saldo-categorise",
+    "kind": "choose",
+    "limit": {
+      "perDay": 300,
+      "usedToday": 0
+    }
+  }
+}

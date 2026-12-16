@@ -1,0 +1,13 @@
+{
+  "name": "err_bad_request_second_object",
+  "summary": "A body with a second JSON object after the first is refused.",
+  "method": "POST",
+  "path": "/v1/choose",
+  "auth": "client",
+  "request": null,
+  "rawRequest": "{\"fields\":{\"counterparty\":\"ENERGIEBEDRIJF NOORD\",\"communication\":\"voorschot oktober\",\"direction\":\"out\"},\"options\":[{\"id\":\"12\",\"label\":\"Boodschappen\"},{\"id\":\"15\",\"label\":\"Wonen > Energie\"},{\"id\":\"21\",\"label\":\"Vervoer > Brandstof\"}]}{\"fields\":{\"counterparty\":\"ENERGIEBEDRIJF NOORD\",\"communication\":\"voorschot oktober\",\"direction\":\"out\"},\"options\":[{\"id\":\"12\",\"label\":\"Boodschappen\"},{\"id\":\"15\",\"label\":\"Wonen > Energie\"},{\"id\":\"21\",\"label\":\"Vervoer > Brandstof\"}]}",
+  "status": 400,
+  "response": {
+    "error": "bad_request"
+  }
+}

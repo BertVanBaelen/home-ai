@@ -1,0 +1,31 @@
+{
+  "name": "err_bad_request_missing_field",
+  "summary": "A field the profile defines is missing (direction); every name must be present.",
+  "method": "POST",
+  "path": "/v1/choose",
+  "auth": "client",
+  "request": {
+    "fields": {
+      "counterparty": "ENERGIEBEDRIJF NOORD",
+      "communication": "voorschot oktober"
+    },
+    "options": [
+      {
+        "id": "12",
+        "label": "Boodschappen"
+      },
+      {
+        "id": "15",
+        "label": "Wonen > Energie"
+      },
+      {
+        "id": "21",
+        "label": "Vervoer > Brandstof"
+      }
+    ]
+  },
+  "status": 400,
+  "response": {
+    "error": "bad_request"
+  }
+}

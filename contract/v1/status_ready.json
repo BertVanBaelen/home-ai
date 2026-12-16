@@ -1,0 +1,27 @@
+{
+  "name": "status_ready",
+  "summary": "Status of a ready gateway for a client that has used 12 of its 300 calls today.",
+  "method": "GET",
+  "path": "/v1/status",
+  "auth": "client",
+  "request": null,
+  "state": {
+    "limitUsed": 12
+  },
+  "status": 200,
+  "response": {
+    "contract": 1,
+    "enabled": true,
+    "ready": true,
+    "provider": "custom",
+    "model": "test-model",
+    "leavesNetwork": false,
+    "client": "saldo",
+    "profile": "saldo-categorise",
+    "kind": "choose",
+    "limit": {
+      "perDay": 300,
+      "usedToday": 12
+    }
+  }
+}

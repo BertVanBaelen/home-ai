@@ -1,0 +1,28 @@
+{
+  "name": "err_bad_request_option_id_none",
+  "summary": "An option id of none is refused: it is the provider's way of saying no option fits.",
+  "method": "POST",
+  "path": "/v1/choose",
+  "auth": "client",
+  "request": {
+    "fields": {
+      "counterparty": "ENERGIEBEDRIJF NOORD",
+      "communication": "voorschot oktober",
+      "direction": "out"
+    },
+    "options": [
+      {
+        "id": "none",
+        "label": "Geen"
+      },
+      {
+        "id": "12",
+        "label": "Boodschappen"
+      }
+    ]
+  },
+  "status": 400,
+  "response": {
+    "error": "bad_request"
+  }
+}

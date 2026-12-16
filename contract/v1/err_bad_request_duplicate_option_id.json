@@ -1,0 +1,28 @@
+{
+  "name": "err_bad_request_duplicate_option_id",
+  "summary": "Two options with the same id are refused.",
+  "method": "POST",
+  "path": "/v1/choose",
+  "auth": "client",
+  "request": {
+    "fields": {
+      "counterparty": "ENERGIEBEDRIJF NOORD",
+      "communication": "voorschot oktober",
+      "direction": "out"
+    },
+    "options": [
+      {
+        "id": "12",
+        "label": "Boodschappen"
+      },
+      {
+        "id": "12",
+        "label": "Wonen > Energie"
+      }
+    ]
+  },
+  "status": 400,
+  "response": {
+    "error": "bad_request"
+  }
+}

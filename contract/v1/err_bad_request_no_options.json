@@ -1,0 +1,19 @@
+{
+  "name": "err_bad_request_no_options",
+  "summary": "An empty option list is refused: at least one option.",
+  "method": "POST",
+  "path": "/v1/choose",
+  "auth": "client",
+  "request": {
+    "fields": {
+      "counterparty": "ENERGIEBEDRIJF NOORD",
+      "communication": "voorschot oktober",
+      "direction": "out"
+    },
+    "options": []
+  },
+  "status": 400,
+  "response": {
+    "error": "bad_request"
+  }
+}

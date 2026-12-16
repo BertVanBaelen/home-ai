@@ -1,0 +1,35 @@
+{
+  "name": "err_daily_limit",
+  "summary": "The client has used its whole cap of 300 calls today.",
+  "method": "POST",
+  "path": "/v1/choose",
+  "auth": "client",
+  "request": {
+    "fields": {
+      "counterparty": "ENERGIEBEDRIJF NOORD",
+      "communication": "voorschot oktober",
+      "direction": "out"
+    },
+    "options": [
+      {
+        "id": "12",
+        "label": "Boodschappen"
+      },
+      {
+        "id": "15",
+        "label": "Wonen > Energie"
+      },
+      {
+        "id": "21",
+        "label": "Vervoer > Brandstof"
+      }
+    ]
+  },
+  "state": {
+    "limitUsed": 300
+  },
+  "status": 429,
+  "response": {
+    "error": "daily_limit"
+  }
+}
