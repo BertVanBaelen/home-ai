@@ -1,22 +1,35 @@
 configuration:
   provider:
     name: Provider
-    description: Which AI provider makes the suggestions - gemini, openai or custom (any OpenAI-compatible server). Empty keeps the add-on off, and nothing is sent anywhere.
+    description: Which AI provider answers the questions - gemini, openai or custom (any OpenAI-compatible server). Empty keeps the add-on off, and nothing is sent anywhere.
   api_key:
     name: API key
-    description: The key of your provider. Required for gemini and openai; for custom only if your server asks for one.
+    description: The key of your provider. Required for gemini and openai; for custom only if your server asks for one. It stays in this add-on only.
   model:
     name: Model
-    description: The model name as your provider lists it. Give a fixed version, not an alias such as "-latest" - Saldo asks again when the model changes.
+    description: The model name as your provider lists it. Required once a provider is chosen. Give a fixed version, not an alias such as "-latest" - an alias changes the model without telling you.
   base_url:
     name: Server address
     description: Only for custom - the address of your OpenAI-compatible server up to and including /v1, for example http://ollama:11434/v1. Plain http is only accepted on your own network; anywhere else use https.
-  shared_secret:
-    name: Shared secret
-    description: A long random text of at least 16 characters. It must be exactly the same as ai_secret in Saldo's options; without it this add-on refuses every question.
-  daily_limit:
-    name: Daily limit
-    description: The most questions to the provider per day, from 1 to 5000 (default 300). A cost stop - when it is used up, the remaining rows wait until tomorrow.
-  show_requests:
-    name: Show text on the request page
-    description: Off by default. On - the "Home AI" page in the sidebar also shows the counterparty, the communication (already masked by Saldo) and the chosen answer of each question. That text stays in memory only and is gone after a restart. Names of people in free text can appear in it. Restart the add-on after a change.
+  clients:
+    name: Clients
+    description: One entry for each add-on that may ask this gateway questions, each with its own secret, profile, daily limit and request log. Home Assistant applies a change when this add-on starts, so restart it after a change. If this tab shows the list as a YAML editor, write the entries there as a list of name, secret and profile (see the Documentation tab).
+    fields:
+      name:
+        name: Name
+        description: A short name for the client, 1 to 40 characters from A-Z, a-z, 0-9, underscore, dot and hyphen, for example saldo. Capitals and small letters count as the same, so two clients cannot differ only in case. It is shown on the request page. Renaming a client starts a fresh count of its daily limit.
+      secret:
+        name: Secret
+        description: A long random text of at least 16 characters, different for every client. It must be exactly the same as the matching option in the client add-on (for Saldo, ai_secret); without that this add-on refuses every question from that client.
+      profile:
+        name: Profile
+        description: What the client asks. saldo-categorise is the category suggestion for a new counterparty in Saldo. The profile fixes the fields a call may carry and the instruction text; the client cannot change either.
+      daily_limit:
+        name: Daily limit
+        description: The most questions this client may send to the provider per day, from 1 to 5000 (default 300). Every call that reaches the provider counts, answer or error, per client. A cost stop - when it is used up, the client waits until tomorrow.
+      show_requests:
+        name: Show text on the request page
+        description: Off by default. On - the "Home AI" page in the sidebar also shows the text of this client's calls and the chosen answer. That text stays in memory only and is gone after a restart. Names of people in free text show up in it. Restart the add-on after a change.
+      context:
+        name: Extra context
+        description: Optional, at most 500 characters. Your own words, added to the instruction for this client - for example what the categories are about. It goes to the provider with every question, so put no secret in it.

@@ -5,7 +5,7 @@
 name: Home AI
 version: "0.1.0-dev"
 slug: home-ai
-description: Stelt een categorie voor bij nieuwe tegenpartijen in Saldo, via de AI-aanbieder die je zelf kiest.
+description: A shared AI gateway for your add-ons. They ask small questions, the one AI provider you choose answers.
 url: https://github.com/BertVanBaelen/home-ai
 arch:
   - amd64
@@ -25,24 +25,33 @@ panel_icon: mdi:robot-outline
 panel_title: Home AI
 panel_admin: true
 
-# Not published on the host: Saldo reaches this add-on over Home Assistant's
-# internal network. (The Ingress port needs no entry here.)
+# Not published on the host: the client add-ons reach this one over Home
+# Assistant's internal network. (The Ingress port needs no entry here.)
 ports:
   8099/tcp: null
 
 # No provider is chosen by default: the add-on is off until you pick one, and
-# nothing is sent anywhere before that.
+# nothing is sent anywhere before that. A list of objects cannot be optional in
+# the schema, so clients defaults to the empty list (nobody can call yet). New
+# fields of a client entry may only ever be added as optional (with ?): a new
+# required field would block every update of an installed add-on.
 options:
-  daily_limit: 300
-  show_requests: false
+  clients: []
 
-# api_key and shared_secret are passwords: the add-on never writes them to the log.
-# shared_secret has at least 16 characters (password(16,): no upper bound); the add-on checks it again at start.
+# api_key and each client's secret are passwords: the add-on never writes them
+# to the log. The secret has at least 16 characters (password(16,): no upper
+# bound); the add-on checks it again at start, and also that names and secrets
+# are unique, which Home Assistant does not check. Options are applied when the
+# add-on starts: restart it after a change.
 schema:
   provider: list(gemini|openai|custom)?
   api_key: password?
   model: str?
   base_url: url?
-  shared_secret: password(16,)?
-  daily_limit: int(1,5000)
-  show_requests: bool?
+  clients:
+    - name: "str(1,40)"
+      secret: "password(16,)"
+      profile: "list(saldo-categorise)"
+      daily_limit: "int(1,5000)?"
+      show_requests: "bool?"
+      context: "str(,500)?"

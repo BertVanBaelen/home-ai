@@ -69,6 +69,7 @@ Request (body at most 64 KiB, exactly one JSON object, no unknown fields):
 
 - `fields`: exactly the field names the caller's profile defines, all present (`""` for nothing). Extra or missing names are `400`. A text longer than the profile's cap (in characters, that is Unicode code points) is **clipped** to the cap by the gateway: it is neither refused nor reported, and the provider sees the first cap characters only. A field with a fixed set of values (`direction` in `saldo-categorise`: `in` or `out`) is not clipped: any other value is `400`.
 - `options`: 1 to 500 entries. `id` is a string of 1 to 64 characters from `A-Za-z0-9_.:-`, unique within the call, and never `none`. `label` is at most 200 characters; a longer label is `400`, it is not clipped. Saldo sends its category IDs as decimal strings.
+- A client should keep its ids short. A provider may limit a strict structured-output list of many long ids (for example OpenAI's strict mode limits the total length of an enum above 250 values). This is **not verified against a provider**, and `saldo-categorise` does not run into it with its short numeric ids.
 
 Response `200`:
 

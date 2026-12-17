@@ -1,22 +1,35 @@
 configuration:
   provider:
     name: Aanbieder
-    description: Welke AI-aanbieder de suggesties maakt - gemini, openai of custom (elke OpenAI-compatibele server). Leeg laat de add-on uit staan, en er wordt niets verstuurd.
+    description: Welke AI-aanbieder de vragen beantwoordt - gemini, openai of custom (elke OpenAI-compatibele server). Leeg laat de add-on uit staan, en er wordt niets verstuurd.
   api_key:
     name: API-sleutel
-    description: De sleutel van je aanbieder. Verplicht voor gemini en openai; bij custom alleen als je server er een vraagt.
+    description: De sleutel van je aanbieder. Verplicht voor gemini en openai; bij custom alleen als je server er een vraagt. Hij blijft alleen in deze add-on.
   model:
     name: Model
-    description: De naam van het model zoals je aanbieder die noemt. Kies een vaste versie, geen alias zoals "-latest" - bij een ander model vraagt Saldo opnieuw.
+    description: De naam van het model zoals je aanbieder die noemt. Verplicht zodra je een aanbieder kiest. Kies een vaste versie, geen alias zoals "-latest" - een alias verandert het model zonder dat je het merkt.
   base_url:
     name: Adres van de server
     description: Alleen voor custom - het adres van je OpenAI-compatibele server tot en met /v1, bijvoorbeeld http://ollama:11434/v1. Gewoon http mag alleen op je eigen netwerk; daarbuiten https.
-  shared_secret:
-    name: Gedeeld geheim
-    description: Een lange willekeurige tekst van minstens 16 tekens. Ze moet exact gelijk zijn aan ai_secret in de opties van Saldo; zonder dat weigert deze add-on elke vraag.
-  daily_limit:
-    name: Dagelijkse limiet
-    description: Het hoogste aantal vragen per dag aan de aanbieder, van 1 tot 5000 (standaard 300). Een kostenrem - is hij bereikt, dan wachten de overige rijen tot morgen.
-  show_requests:
-    name: Tekst tonen op de logpagina
-    description: Standaard uit. Aan - de pagina "Home AI" in de zijbalk toont ook de tegenpartij, de mededeling (al afgeschermd door Saldo) en het gekozen antwoord van elke vraag. Die tekst blijft alleen in het geheugen en verdwijnt bij een herstart. Namen van personen in vrije tekst kunnen erin staan. Herstart de add-on na een wijziging.
+  clients:
+    name: Clients
+    description: Een regel voor elke add-on die vragen aan deze gateway mag stellen, elk met een eigen geheim, profiel, daglimiet en aanvraaglog. Home Assistant past een wijziging toe wanneer deze add-on start, dus herstart de add-on na een wijziging. Toont dit tabblad de lijst als YAML-editor, schrijf de regels dan als lijst met name, secret en profile (zie het tabblad Documentatie).
+    fields:
+      name:
+        name: Naam
+        description: Een korte naam voor de client, 1 tot 40 tekens uit A-Z, a-z, 0-9, underscore, punt en streepje, bijvoorbeeld saldo. Hoofdletters en kleine letters tellen als hetzelfde, dus twee clients mogen niet alleen in hoofdletters verschillen. De naam staat op de aanvraagpagina. Een client hernoemen begint een nieuwe telling van zijn daglimiet.
+      secret:
+        name: Geheim
+        description: Een lange willekeurige tekst van minstens 16 tekens, voor elke client een andere. Ze moet exact gelijk zijn aan de overeenkomstige optie in de client-add-on (bij Saldo ai_secret); zonder dat weigert deze add-on elke vraag van die client.
+      profile:
+        name: Profiel
+        description: Wat de client vraagt. saldo-categorise is de categoriesuggestie voor een nieuwe tegenpartij in Saldo. Het profiel legt vast welke velden een oproep mag meenemen en wat de instructietekst is; de client kan geen van beide wijzigen.
+      daily_limit:
+        name: Dagelijkse limiet
+        description: Het hoogste aantal vragen dat deze client per dag naar de aanbieder mag sturen, van 1 tot 5000 (standaard 300). Elke oproep die de aanbieder bereikt telt mee, antwoord of fout, per client. Een kostenrem - is hij bereikt, dan wacht de client tot morgen.
+      show_requests:
+        name: Tekst tonen op de aanvraagpagina
+        description: Standaard uit. Aan - de pagina "Home AI" in de zijbalk toont ook de tekst van de oproepen van deze client en het gekozen antwoord. Die tekst blijft alleen in het geheugen en verdwijnt bij een herstart. Namen van personen in vrije tekst komen erin voor. Herstart de add-on na een wijziging.
+      context:
+        name: Extra context
+        description: Optioneel, hoogstens 500 tekens. Je eigen woorden, toegevoegd aan de instructie voor deze client - bijvoorbeeld waar de categorieën over gaan. Ze gaan bij elke vraag mee naar de aanbieder, zet er dus geen geheim in.

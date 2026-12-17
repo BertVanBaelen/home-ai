@@ -27,7 +27,7 @@ EXPOSE 8099
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/usr/local/bin/home-ai", "healthcheck"]
 
 LABEL org.opencontainers.image.title="Home AI" \
-      org.opencontainers.image.description="Category suggestions for Saldo through an AI provider of your choice" \
+      org.opencontainers.image.description="A shared AI gateway for Home Assistant add-ons, using the one AI provider you choose" \
       org.opencontainers.image.source="https://github.com/BertVanBaelen/home-ai" \
       org.opencontainers.image.version="${VERSION}" \
       io.hass.type="addon" \
