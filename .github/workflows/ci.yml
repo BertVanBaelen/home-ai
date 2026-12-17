@@ -16,6 +16,7 @@ concurrency:
 jobs:
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,11 +30,37 @@ jobs:
       - run: go vet ./...
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - run: go test ./... -count=1
+      # The race detector needs cgo (gcc is on the runner). The request log and the per-client daily
+      # cap are concurrent code that guards a billed key.
+      - run: go test -race ./... -count=1
+      # No third-party modules, so what this can find is an advisory in the standard library of the
+      # toolchain pinned in go.mod (net/http, crypto/tls). Dependabot does not bump the toolchain line.
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.mod
+
+  # The repository is public: no secrets or personal data may ever land in it.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The sha256 is the one in gitleaks_8.24.2_checksums.txt of the release; change both with the version.
+      - name: gitleaks
+        run: |
+          curl -sSfL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz
+          echo "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e  gitleaks.tar.gz" | sha256sum --check
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --no-banner --exit-code 1 .
 
   # The add-on image for both platforms, without pushing (release.yml pushes).
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +77,7 @@ jobs:
   # A version that is -dev or already tagged is skipped inside release.yml.
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [go, image]
+    needs: [go, image, secrets]
     permissions:
       contents: write
       packages: write
