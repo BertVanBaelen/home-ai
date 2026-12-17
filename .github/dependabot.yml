@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+  # The Dockerfile lives in home-ai/ although its build context is the repository root:
+  # Dependabot reads the FROM lines of the Dockerfile in this directory and does not use the context.
+  - package-ecosystem: docker
+    directory: /home-ai
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

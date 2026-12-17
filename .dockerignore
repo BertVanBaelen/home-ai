@@ -1,0 +1,6 @@
+# The build context is the repository root (docker build -f home-ai/Dockerfile .).
+# The Dockerfile copies go.mod, cmd and internal only; nothing below touches them.
+.git
+.superpowers
+docs
+*.md
