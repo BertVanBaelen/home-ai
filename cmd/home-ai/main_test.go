@@ -85,7 +85,7 @@ func call(t *testing.T, method, url, token, body string) (int, string) {
 
 func TestRunServesThroughTheProvider(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"choices":[{"message":{"content":"{\"categoryId\":\"7\"}"}}]}`)
+		io.WriteString(w, `{"choices":[{"message":{"content":"{\"choice\":\"7\"}"}}]}`)
 	}))
 	defer provider.Close()
 	addr, _, limitPath, stop := start(t, `{"provider":"custom","model":"qwen","api_key":"`+key+`",`+clients(`,"daily_limit":1`)+`,`+
@@ -98,16 +98,16 @@ func TestRunServesThroughTheProvider(t *testing.T) {
 	if err := healthcheck(addr); err != nil {
 		t.Errorf("healthcheck: %v", err)
 	}
-	classify := `{"counterparty":"Bakkerij","communication":"","direction":"out","candidates":[{"id":7,"path":"Eten"}]}`
-	if code, _ := call(t, "POST", base+"/v1/classify", "", classify); code != http.StatusUnauthorized {
-		t.Errorf("classify without token = %d", code)
+	choose := `{"fields":{"counterparty":"Bakkerij","communication":"","direction":"out"},"options":[{"id":"7","label":"Eten"}]}`
+	if code, _ := call(t, "POST", base+"/v1/choose", "", choose); code != http.StatusUnauthorized {
+		t.Errorf("choose without token = %d", code)
 	}
-	if code, body := call(t, "POST", base+"/v1/classify", secret, classify); code != http.StatusOK || body != `{"categoryId":7}` {
-		t.Errorf("classify = %d %s", code, body)
+	if code, body := call(t, "POST", base+"/v1/choose", secret, choose); code != http.StatusOK || body != `{"choice":"7"}` {
+		t.Errorf("choose = %d %s", code, body)
 	}
 	// The cap of 1 is used up, and the count is on disk where the add-on keeps it.
-	if code, _ := call(t, "POST", base+"/v1/classify", secret, classify); code != http.StatusTooManyRequests {
-		t.Errorf("second classify = %d, want the daily limit", code)
+	if code, _ := call(t, "POST", base+"/v1/choose", secret, choose); code != http.StatusTooManyRequests {
+		t.Errorf("second choose = %d, want the daily limit", code)
 	}
 	if raw, err := os.ReadFile(limitPath); err != nil || !strings.Contains(string(raw), `"counts":{"saldo":1}`) {
 		t.Errorf("limit file = %q, %v", raw, err)
@@ -177,8 +177,8 @@ func TestRunServesTheIngressPageOnItsOwnPort(t *testing.T) {
 		}
 	}
 	// The secret opens nothing on the page's port, and the page is not on the API's port.
-	if code, _ := call(t, "POST", "http://"+ingress+"/v1/classify", secret, `{}`); code != http.StatusForbidden {
-		t.Errorf("classify on the ingress port = %d, want 403", code)
+	if code, _ := call(t, "POST", "http://"+ingress+"/v1/choose", secret, `{}`); code != http.StatusForbidden {
+		t.Errorf("choose on the ingress port = %d, want 403", code)
 	}
 	for _, path := range []string{"/", "/app.js", "/app.css", "/api/log"} {
 		if code, _ := call(t, "GET", "http://"+addr+path, secret, ""); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {

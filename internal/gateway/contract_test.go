@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -84,6 +89,18 @@ var errorStatus = map[string]int{
 	"bad_request": 400, "unauthorized": 401, "daily_limit": 429, "provider": 502, "off": 503, "internal": 500,
 }
 
+// errCases ties an err_ case name (or its prefix) to the status and the error code it shows.
+var errCases = map[string]struct {
+	status int
+	code   string
+}{
+	"err_daily_limit":   {429, "daily_limit"},
+	"err_off":           {503, "off"},
+	"err_provider":      {502, "provider"},
+	"err_unauthorized_": {401, "unauthorized"},
+	"err_bad_request_":  {400, "bad_request"},
+}
+
 var statusKeys = []string{"client", "contract", "enabled", "kind", "leavesNetwork", "limit", "model", "profile", "provider", "ready"}
 
 // keysOf returns the sorted keys of a JSON object, or nil when raw is not one.
@@ -155,6 +172,18 @@ func checkCase(t *testing.T, c contractCase) {
 		if want, ok := errorStatus[body["error"]]; !ok || want != c.Status {
 			t.Errorf("error %q does not go with status %d", body["error"], c.Status)
 		}
+		found := false
+		for name, want := range errCases {
+			if c.Name == name || (strings.HasSuffix(name, "_") && strings.HasPrefix(c.Name, name)) {
+				found = true
+				if c.Status != want.status || body["error"] != want.code {
+					t.Errorf("%s answers %d %q, want %d %q", c.Name, c.Status, body["error"], want.status, want.code)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s is an err_ case that errCases does not know: add it", c.Name)
+		}
 	}
 	if strings.HasPrefix(c.Name, "choose_") {
 		var body map[string]json.RawMessage
@@ -164,7 +193,29 @@ func checkCase(t *testing.T, c contractCase) {
 			t.Errorf("response %s is not exactly {\"choice\": string or null}", c.Response)
 		}
 		if c.Provider == nil || c.Provider.Answer == "" || c.Provider.Fail {
-			t.Error("a choose case needs provider.answer to be replayable")
+			t.Fatal("a choose case needs provider.answer to be replayable")
+		}
+		// The choice follows from the provider's answer: an offered answer comes back as it
+		// is, "none" and an answer that was not offered come back as null.
+		var req struct {
+			Options []struct{ ID string } `json:"options"`
+		}
+		_ = json.Unmarshal(c.Request, &req)
+		offered := false
+		for _, o := range req.Options {
+			offered = offered || o.ID == c.Provider.Answer
+		}
+		var got *string
+		_ = json.Unmarshal(body["choice"], &got)
+		wantNull := map[string]bool{"choose_none": true, "choose_hostile_text": true, "choose_answer_not_offered": true}[c.Name]
+		switch {
+		case wantNull != (got == nil):
+			t.Errorf("choice %s: %s must be null only for none, hostile text and an answer not offered", body["choice"], c.Name)
+		case got != nil && (*got != c.Provider.Answer || !offered):
+			t.Errorf("choice %q must be the offered answer %q of the provider", *got, c.Provider.Answer)
+		}
+		if c.Name == "choose_answer_not_offered" && offered {
+			t.Errorf("provider.answer %q is among the offered ids", c.Provider.Answer)
 		}
 	}
 	if strings.HasPrefix(c.Name, "status_") {
@@ -172,13 +223,16 @@ func checkCase(t *testing.T, c contractCase) {
 			t.Errorf("status keys = %v, want %v", keysOf(c.Response), statusKeys)
 		}
 		var st struct {
-			Contract int    `json:"contract"`
-			Enabled  bool   `json:"enabled"`
-			Ready    bool   `json:"ready"`
-			Client   string `json:"client"`
-			Profile  string `json:"profile"`
-			Kind     string `json:"kind"`
-			Limit    struct {
+			Contract      int    `json:"contract"`
+			Enabled       bool   `json:"enabled"`
+			Ready         bool   `json:"ready"`
+			Provider      string `json:"provider"`
+			Model         string `json:"model"`
+			LeavesNetwork bool   `json:"leavesNetwork"`
+			Client        string `json:"client"`
+			Profile       string `json:"profile"`
+			Kind          string `json:"kind"`
+			Limit         struct {
 				PerDay    int `json:"perDay"`
 				UsedToday int `json:"usedToday"`
 			} `json:"limit"`
@@ -198,9 +252,15 @@ func checkCase(t *testing.T, c contractCase) {
 			if !st.Enabled || !st.Ready || c.State == nil || c.State.LimitUsed != 12 || lim.UsedToday != 12 {
 				t.Error("status_ready: enabled and ready, with state.limitUsed 12 equal to usedToday 12")
 			}
+			if st.Provider != "custom" || st.Model != "test-model" || st.LeavesNetwork {
+				t.Errorf("status_ready: provider %q model %q leavesNetwork %v, want custom, test-model, false", st.Provider, st.Model, st.LeavesNetwork)
+			}
 		case "status_off":
 			if st.Enabled || st.Ready || c.State == nil || !c.State.Off || lim.UsedToday != 0 {
 				t.Error("status_off: not enabled, not ready, state.off, usedToday 0")
+			}
+			if st.Provider != "" || st.Model != "" || st.LeavesNetwork {
+				t.Errorf("status_off: provider %q model %q leavesNetwork %v, want empty, empty, false", st.Provider, st.Model, st.LeavesNetwork)
 			}
 		}
 	}
@@ -239,5 +299,86 @@ func checkCase(t *testing.T, c contractCase) {
 		if dec.Decode(&first) != nil || dec.Decode(&second) != nil || dec.Decode(&struct{}{}) != io.EOF {
 			t.Error("rawRequest must be exactly two JSON objects")
 		}
+	}
+}
+
+// TestContractGolden replays every golden case against a real handler: a client
+// "saldo" (profile saldo-categorise, cap 300) and a stub provider scripted by the
+// case. The status and the JSON body must equal the case's exactly.
+func TestContractGolden(t *testing.T) {
+	const (
+		name   = "saldo"
+		secret = "golden-secret-0123456789"
+		perDay = 300
+	)
+	for _, c := range loadCases(t) {
+		t.Run(c.Name, func(t *testing.T) {
+			var p *Provider
+			if c.State == nil || !c.State.Off {
+				stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case c.Provider == nil:
+						t.Error("the provider was called by a case that scripts none")
+						http.Error(w, "unscripted", http.StatusInternalServerError)
+					case c.Provider.Fail:
+						http.Error(w, "boom", http.StatusInternalServerError)
+					default:
+						answer, _ := json.Marshal(map[string]string{"choice": c.Provider.Answer})
+						io.WriteString(w, completion(string(answer)))
+					}
+				}))
+				defer stub.Close()
+				pr, err := Preset("custom", testKey, "test-model", stub.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p = &pr
+			}
+
+			now := func() time.Time { return time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC) }
+			// state.limitUsed is the count the limiter's file holds for today: the same state
+			// as that many Takes, without 300 file renames (Windows refuses some of those).
+			limitPath := filepath.Join(t.TempDir(), "limit.json")
+			if c.State != nil && c.State.LimitUsed > 0 {
+				raw, err := json.Marshal(limitState{Date: now().Format("2006-01-02"), Counts: map[string]int{name: c.State.LimitUsed}})
+				if err != nil || os.WriteFile(limitPath, raw, 0o600) != nil {
+					t.Fatalf("seeding state.limitUsed: %v", err)
+				}
+			}
+			limiter := NewLimiter(limitPath, now)
+			clients := []Client{{Name: name, Secret: secret, Profile: "saldo-categorise", DailyLimit: perDay}}
+			h := NewHandler(clients, p, limiter, slog.New(slog.NewTextHandler(io.Discard, nil)), NewLogs(LogSize, []LogSpec{{Name: name}}))
+
+			body := c.RawRequest
+			if body == "" && len(c.Request) > 0 && string(c.Request) != "null" {
+				body = string(c.Request)
+			}
+			req := httptest.NewRequest(c.Method, c.Path, strings.NewReader(body))
+			switch c.Auth {
+			case "client":
+				req.Header.Set("Authorization", "Bearer "+secret)
+			case "wrong":
+				req.Header.Set("Authorization", "Bearer wrong-"+secret)
+			case "none":
+			default:
+				t.Fatalf("auth %q", c.Auth)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != c.Status {
+				t.Errorf("status = %d, want %d (body %s)", rec.Code, c.Status, rec.Body)
+			}
+			var got, want any
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("response %q is not JSON: %v", rec.Body, err)
+			}
+			if err := json.Unmarshal(c.Response, &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("response = %s, want %s", rec.Body.Bytes(), c.Response)
+			}
+		})
 	}
 }

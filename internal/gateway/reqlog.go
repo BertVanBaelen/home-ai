@@ -8,11 +8,14 @@ import (
 // LogSize is how many calls the request log of each client keeps for the page.
 const LogSize = 200
 
+// logTextRunes cuts each logged text: the page shows no more than this of a field.
+const logTextRunes = 200
+
 // The outcomes of a call, as they appear in the log and on the page.
 const (
-	outAnswered      = "answered"       // the provider picked a candidate
+	outAnswered      = "answered"       // the provider picked an offered option
 	outNone          = "none"           // the provider answered "none"
-	outRejected      = "rejected"       // the provider answered something that is no candidate ID
+	outRejected      = "rejected"       // the provider answered something that is no offered id
 	outDailyLimit    = "daily_limit"    // refused with 429, the provider was not called
 	outProviderError = "provider_error" // the provider failed
 	outTimeout       = "timeout"        // the provider did not answer in time
@@ -87,7 +90,7 @@ func NewLog(size int, showText bool) *Log {
 
 // Record adds one call. It is the one place that decides what text is kept: with
 // showText off every text-bearing field is dropped here, with it on each field
-// is copied and cut at 200 characters, so no caller can leak or bloat.
+// is copied and cut at logTextRunes characters, so no caller can leak or bloat.
 func (l *Log) Record(e Entry) {
 	if l == nil {
 		return
@@ -95,7 +98,7 @@ func (l *Log) Record(e Entry) {
 	if l.showText {
 		fields := make(map[string]string, len(e.Fields))
 		for k, v := range e.Fields {
-			fields[k] = clip(v)
+			fields[k] = clipRunes(v, logTextRunes)
 		}
 		e.Fields = fields
 	} else {

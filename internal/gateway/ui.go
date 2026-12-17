@@ -27,7 +27,7 @@ var appCSS []byte
 
 // NewUIHandler serves the request log page for Home Assistant Ingress: GET /
 // (the page), GET /app.js (its script), GET /app.css (its styles) and GET
-// /api/log (the snapshot as JSON), and nothing else: no classify route, no health check. Every caller but the
+// /api/log (the snapshot as JSON), and nothing else: no choose route, no health check. Every caller but the
 // Supervisor's address gets 403 before anything else happens; the address is the
 // host part of the connection, never a header. l must be set.
 func NewUIHandler(logs *Logs, l *Limiter, clients []Client) http.Handler {

@@ -120,7 +120,7 @@ func (g *rig) status(token string) (int, map[string]any) {
 }
 
 func TestTokenResolvesToItsClient(t *testing.T) {
-	g := clientsRig(t, twoClients(300, 300), reply(completion(`{"categoryId":"1"}`)))
+	g := clientsRig(t, twoClients(300, 300), reply(completion(`{"choice":"1"}`)))
 	// bravo's secret starts with alpha's: each still resolves to its own client.
 	for tok, want := range map[string]string{alphaSecret: "alpha", bravoSecret: "bravo"} {
 		if code, st := g.status(tok); code != http.StatusOK || st["client"] != want {
@@ -135,8 +135,8 @@ func TestTokenResolvesToItsClient(t *testing.T) {
 		"both run together": alphaSecret + bravoSecret,
 		"no token":          "",
 	} {
-		for _, rt := range []struct{ method, path string }{{http.MethodGet, "/v1/status"}, {http.MethodPost, "/v1/classify"}} {
-			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(classifyJSON(t, nil)))
+		for _, rt := range []struct{ method, path string }{{http.MethodGet, "/v1/status"}, {http.MethodPost, "/v1/choose"}} {
+			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(chooseJSON(t, nil)))
 			if tok != "" {
 				req.Header.Set("Authorization", "Bearer "+tok)
 			}
@@ -152,11 +152,26 @@ func TestTokenResolvesToItsClient(t *testing.T) {
 	}
 }
 
+func TestNewHandlerCopiesTheClients(t *testing.T) {
+	g := clientsRig(t, twoClients(300, 300), reply(pick("1")))
+	// The caller changes its slice after NewHandler: the live handler must not notice.
+	g.clients[0].Name, g.clients[0].Secret = "changed", "changed-secret-0001"
+	g.clients[1].Secret = "changed-secret-0002"
+	for tok, want := range map[string]string{alphaSecret: "alpha", bravoSecret: "bravo"} {
+		if code, st := g.status(tok); code != http.StatusOK || st["client"] != want {
+			t.Errorf("token of %s after the caller changed its slice: %d %v", want, code, st)
+		}
+	}
+	if code, _ := g.status("changed-secret-0001"); code != http.StatusUnauthorized {
+		t.Errorf("a secret that only the caller's slice holds got %d, want 401", code)
+	}
+}
+
 func TestNoClientsLetsNobodyIn(t *testing.T) {
-	g := clientsRig(t, nil, reply(completion(`{"categoryId":"1"}`)))
+	g := clientsRig(t, nil, reply(completion(`{"choice":"1"}`)))
 	for _, auth := range []string{"", "Bearer", "Bearer ", "Bearer " + testSecret, "Bearer " + alphaSecret} {
-		for _, rt := range []struct{ method, path string }{{http.MethodGet, "/v1/status"}, {http.MethodPost, "/v1/classify"}} {
-			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(classifyJSON(t, nil)))
+		for _, rt := range []struct{ method, path string }{{http.MethodGet, "/v1/status"}, {http.MethodPost, "/v1/choose"}} {
+			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(chooseJSON(t, nil)))
 			if auth != "" {
 				req.Header.Set("Authorization", auth)
 			}
@@ -170,10 +185,10 @@ func TestNoClientsLetsNobodyIn(t *testing.T) {
 }
 
 func TestStatusShowsTheCallerOnly(t *testing.T) {
-	g := clientsRig(t, twoClients(7, 40), reply(completion(`{"categoryId":"1"}`)))
-	g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, nil))
-	g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, nil))
-	g.do(http.MethodPost, "/v1/classify", alphaSecret, classifyJSON(t, nil))
+	g := clientsRig(t, twoClients(7, 40), reply(completion(`{"choice":"1"}`)))
+	g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, nil))
+	g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, nil))
+	g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, nil))
 
 	code, body := g.do(http.MethodGet, "/v1/status", alphaSecret, "")
 	if code != http.StatusOK {
@@ -195,19 +210,19 @@ func TestStatusShowsTheCallerOnly(t *testing.T) {
 }
 
 func TestClientsHaveTheirOwnLogAndCap(t *testing.T) {
-	g := clientsRig(t, twoClients(1, 5), reply(completion(`{"categoryId":"2"}`)))
-	alpha := classifyJSON(t, func(r *Request) { r.Counterparty = "Alpha-tegenpartij" })
-	bravo := classifyJSON(t, func(r *Request) { r.Counterparty = "Bravo-tegenpartij" })
+	g := clientsRig(t, twoClients(1, 5), reply(completion(`{"choice":"2"}`)))
+	alpha := chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"] = "Alpha-tegenpartij" })
+	bravo := chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"] = "Bravo-tegenpartij" })
 
-	if code, got := g.do(http.MethodPost, "/v1/classify", alphaSecret, alpha); code != http.StatusOK {
+	if code, got := g.do(http.MethodPost, "/v1/choose", alphaSecret, alpha); code != http.StatusOK {
 		t.Fatalf("alpha first: %d %s", code, got)
 	}
 	// alpha is at its cap of 1; bravo is untouched by that.
-	if code, got := g.do(http.MethodPost, "/v1/classify", alphaSecret, alpha); code != http.StatusTooManyRequests || got != `{"error":"daily_limit"}` {
+	if code, got := g.do(http.MethodPost, "/v1/choose", alphaSecret, alpha); code != http.StatusTooManyRequests || got != `{"error":"daily_limit"}` {
 		t.Fatalf("alpha over its cap: %d %s", code, got)
 	}
 	for i := 0; i < 2; i++ {
-		if code, got := g.do(http.MethodPost, "/v1/classify", bravoSecret, bravo); code != http.StatusOK || got != `{"categoryId":2}` {
+		if code, got := g.do(http.MethodPost, "/v1/choose", bravoSecret, bravo); code != http.StatusOK || got != `{"choice":"2"}` {
 			t.Fatalf("bravo call %d: %d %s", i+1, code, got)
 		}
 	}
@@ -235,7 +250,7 @@ func TestClientsHaveTheirOwnLogAndCap(t *testing.T) {
 	}
 
 	// A bad request is counted in the caller's log only.
-	g.do(http.MethodPost, "/v1/classify", bravoSecret, "{")
+	g.do(http.MethodPost, "/v1/choose", bravoSecret, "{")
 	if a, b := g.logs.For("alpha").Snapshot(0, 0), g.logs.For("bravo").Snapshot(0, 0); a.Stats.Counts["bad_request"] != 0 || b.Stats.Counts["bad_request"] != 1 {
 		t.Errorf("bad_request counts: alpha %v, bravo %v", a.Stats.Counts, b.Stats.Counts)
 	}
@@ -244,21 +259,21 @@ func TestClientsHaveTheirOwnLogAndCap(t *testing.T) {
 func TestCountsSurviveARestartPerClient(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "limit.json")
 	now := func() time.Time { return time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC) }
-	g := clientsRig(t, twoClients(1, 5), reply(completion(`{"categoryId":"1"}`)))
+	g := clientsRig(t, twoClients(1, 5), reply(completion(`{"choice":"1"}`)))
 	g.withLimiter(NewLimiter(path, now))
-	g.do(http.MethodPost, "/v1/classify", alphaSecret, classifyJSON(t, nil))
+	g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, nil))
 
 	g.withLimiter(NewLimiter(path, now)) // a restart
-	if code, _ := g.do(http.MethodPost, "/v1/classify", alphaSecret, classifyJSON(t, nil)); code != http.StatusTooManyRequests {
+	if code, _ := g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, nil)); code != http.StatusTooManyRequests {
 		t.Errorf("alpha after a restart: %d, want 429", code)
 	}
-	if code, _ := g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, nil)); code != http.StatusOK {
+	if code, _ := g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, nil)); code != http.StatusOK {
 		t.Errorf("bravo after a restart: %d", code)
 	}
 	// Renaming alpha starts a fresh count.
 	g.clients[0].Name = "alpha2"
 	g.withText()
-	if code, _ := g.do(http.MethodPost, "/v1/classify", alphaSecret, classifyJSON(t, nil)); code != http.StatusOK {
+	if code, _ := g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, nil)); code != http.StatusOK {
 		t.Errorf("renamed alpha: %d, want a fresh count", code)
 	}
 }
@@ -268,17 +283,17 @@ func TestNoClientTextOrSecretInTheLog(t *testing.T) {
 		cptyA, commA = "Leak-alpha-tegenpartij", "Leak-alpha-mededeling"
 		cptyB, commB = "Leak-bravo-tegenpartij", "Leak-bravo-mededeling"
 	)
-	g := clientsRig(t, twoClients(1, 5), reply(completion(`{"categoryId":"2"}`))) // g.log is a slog text handler
+	g := clientsRig(t, twoClients(1, 5), reply(completion(`{"choice":"2"}`))) // g.log is a slog text handler
 
 	steps := []struct{ tok, body string }{
-		{alphaSecret, classifyJSON(t, func(r *Request) { r.Counterparty, r.Communication = cptyA, commA })},
-		{alphaSecret, classifyJSON(t, func(r *Request) { r.Counterparty, r.Communication = cptyA, commA })}, // over the cap
-		{bravoSecret, classifyJSON(t, func(r *Request) { r.Counterparty, r.Communication = cptyB, commB })},
+		{alphaSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["communication"] = cptyA, commA })},
+		{alphaSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["communication"] = cptyA, commA })}, // over the cap
+		{bravoSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["communication"] = cptyB, commB })},
 		{bravoSecret, `{"counterparty":"` + cptyB + `"}`}, // bad request
-		{"wrong-" + alphaSecret, classifyJSON(t, nil)},
+		{"wrong-" + alphaSecret, chooseJSON(t, nil)},
 	}
 	for _, s := range steps {
-		g.do(http.MethodPost, "/v1/classify", s.tok, s.body)
+		g.do(http.MethodPost, "/v1/choose", s.tok, s.body)
 	}
 	g.status(alphaSecret)
 	g.status(bravoSecret)

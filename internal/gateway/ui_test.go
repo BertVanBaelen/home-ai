@@ -71,7 +71,7 @@ func TestUIOnlyTheSupervisorGetsIn(t *testing.T) {
 	}
 	paths := []struct{ method, path string }{
 		{"GET", "/"}, {"GET", "/app.js"}, {"GET", "/app.css"}, {"GET", "/api/log"},
-		{"GET", "/nothing"}, {"POST", "/"}, {"POST", "/v1/classify"}, {"GET", "/healthz"},
+		{"GET", "/nothing"}, {"POST", "/"}, {"POST", "/v1/choose"}, {"GET", "/healthz"},
 	}
 	for name, remote := range remotes {
 		for _, p := range paths {
@@ -153,7 +153,7 @@ func TestUIServesNothingElse(t *testing.T) {
 		// not a route
 		{"GET", "/index.html", 404}, {"GET", "/style.css", 404}, {"GET", "/favicon.ico", 404}, {"GET", "/api/", 404},
 		{"GET", "/api/log/", 404}, {"GET", "/app.js/", 404}, {"GET", "/app.css/", 404}, {"GET", "/api/log.json", 404}, {"GET", "/ui/app.js", 404}, {"GET", "/ui/app.css", 404},
-		{"GET", "/healthz", 404}, {"GET", "/v1/status", 404}, {"GET", "/v1/classify", 404}, {"POST", "/v1/classify", 404},
+		{"GET", "/healthz", 404}, {"GET", "/v1/status", 404}, {"GET", "/v1/choose", 404}, {"POST", "/v1/choose", 404},
 		{"GET", "/data/limit.json", 404},
 		// a route, the wrong method
 		{"POST", "/", 405}, {"PUT", "/", 405}, {"DELETE", "/app.js", 405}, {"POST", "/app.js", 405},
@@ -165,8 +165,8 @@ func TestUIServesNothingElse(t *testing.T) {
 		if rec.Code != c.want {
 			t.Errorf("%s %s: %d, want %d", c.method, c.path, rec.Code, c.want)
 		}
-		if strings.Contains(rec.Body.String(), "categoryId") {
-			t.Errorf("%s %s answered like a classify: %s", c.method, c.path, rec.Body)
+		if strings.Contains(rec.Body.String(), "choice") {
+			t.Errorf("%s %s answered like a choose: %s", c.method, c.path, rec.Body)
 		}
 		if rec.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s %s: Cache-Control %q", c.method, c.path, rec.Header().Get("Cache-Control"))
@@ -223,11 +223,11 @@ func TestUILogJSON(t *testing.T) {
 	})
 
 	t.Run("a call that went through the API shows up on the page", func(t *testing.T) {
-		g := newRig(t, 5, reply(withUsage(`{"categoryId":"2"}`, `{"prompt_tokens":70,"completion_tokens":6}`)))
+		g := newRig(t, 5, reply(withUsage(`{"choice":"2"}`, `{"prompt_tokens":70,"completion_tokens":6}`)))
 		g.withText()
 		h := NewUIHandler(g.logs, g.l, g.clients)
-		g.classify(classifyJSON(t, nil))
-		g.do(http.MethodPost, "/v1/classify", "wrong-token", "{}")
+		g.choose(chooseJSON(t, nil))
+		g.do(http.MethodPost, "/v1/choose", "wrong-token", "{}")
 		var got Snapshot
 		if err := json.Unmarshal(uiDo(h, "GET", "/api/log", supervisor, nil).Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
@@ -244,10 +244,10 @@ func TestUILogJSON(t *testing.T) {
 
 func TestUIServesTheFirstClient(t *testing.T) {
 	t.Run("the first client's log and cap", func(t *testing.T) {
-		g := clientsRig(t, twoClients(4, 9), reply(completion(`{"categoryId":"2"}`)))
-		g.do(http.MethodPost, "/v1/classify", alphaSecret, classifyJSON(t, func(r *Request) { r.Counterparty = "Alpha-tegenpartij" }))
-		g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, func(r *Request) { r.Counterparty = "Bravo-tegenpartij" }))
-		g.do(http.MethodPost, "/v1/classify", bravoSecret, classifyJSON(t, nil))
+		g := clientsRig(t, twoClients(4, 9), reply(completion(`{"choice":"2"}`)))
+		g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"] = "Alpha-tegenpartij" }))
+		g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"] = "Bravo-tegenpartij" }))
+		g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, nil))
 		body := uiDo(NewUIHandler(g.logs, g.l, g.clients), "GET", "/api/log", supervisor, nil).Body.String()
 		var got Snapshot
 		if err := json.Unmarshal([]byte(body), &got); err != nil {

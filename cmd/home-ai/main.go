@@ -110,7 +110,7 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 		srv *http.Server
 		ln  net.Listener
 	}{
-		// A classify waits up to 60 s for the provider.
+		// A choose call waits up to 60 s for the provider.
 		{newServer(gateway.NewHandler(cfg.Clients, p, limiter, log, requests), 90*time.Second, log), ln},
 		{newServer(gateway.NewUIHandler(requests, limiter, cfg.Clients), 10*time.Second, log), ingressLn},
 	}

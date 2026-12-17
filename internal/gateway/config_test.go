@@ -71,6 +71,13 @@ func TestLoadConfig(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a secret padded with white space does not count its padding", func(t *testing.T) {
+		// 15 characters between the spaces and the newline: 19 bytes raw, 15 once trimmed.
+		_, err := LoadConfig(writeOptions(t, `{"clients":[{"name":"alpha","secret":"  fifteen-chars-x \n","profile":"saldo-categorise"}]}`))
+		if err == nil || !strings.Contains(err.Error(), "clients[0].secret") || strings.Contains(err.Error(), "fifteen-chars-x") {
+			t.Errorf("err = %v, want one naming clients[0].secret and not holding the value", err)
+		}
+	})
 	t.Run("a broken file is an error without its text", func(t *testing.T) {
 		for _, body := range []string{
 			`{"api_key":"` + testKey + `","model":5}`,

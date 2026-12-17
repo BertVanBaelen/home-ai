@@ -9,16 +9,16 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	maxBodyBytes  = 64 << 10 // cap on a classify request body
-	maxCandidates = 500
-	maxPathRunes  = 200
+	maxBodyBytes  = 64 << 10 // cap on a choose request body
+	maxIDLen      = 64       // an option id: 1 to 64 characters from A-Za-z0-9_.:-
+	maxLabelRunes = 200      // an option label, refused (not clipped) above this
 )
 
 type handler struct {
@@ -33,7 +33,7 @@ type handler struct {
 type clientKey struct{}
 
 // NewHandler serves GET /healthz (no token, no data), GET /v1/status and POST
-// /v1/classify. The two /v1 routes need a client's secret as a bearer token;
+// /v1/choose. The two /v1 routes need a client's secret as a bearer token;
 // with no clients nobody gets in. A nil p means the add-on is switched off; l
 // must be set. Responses and log lines never hold the key, a secret or any
 // text of a call: the log gets the path, the status code, the client's name and
@@ -41,8 +41,9 @@ type clientKey struct{}
 // (nil: none): every call that reaches the provider step or is refused with 429
 // goes into the caller's log, a 400 is only counted there.
 func NewHandler(clients []Client, p *Provider, l *Limiter, log *slog.Logger, logs *Logs) http.Handler {
-	h := &handler{clients: clients, p: p, l: l, log: log, logs: logs}
-	for _, c := range clients {
+	// A copy, so a later change to the caller's slice cannot change a live handler.
+	h := &handler{clients: append([]Client(nil), clients...), p: p, l: l, log: log, logs: logs}
+	for _, c := range h.clients {
 		h.hashes = append(h.hashes, sha256.Sum256([]byte(c.Secret)))
 	}
 	mux := http.NewServeMux()
@@ -50,7 +51,7 @@ func NewHandler(clients []Client, p *Provider, l *Limiter, log *slog.Logger, log
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /v1/status", h.authed(h.status))
-	mux.HandleFunc("POST /v1/classify", h.authed(h.classify))
+	mux.HandleFunc("POST /v1/choose", h.authed(h.choose))
 	return mux
 }
 
@@ -113,28 +114,32 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 	h.send(w, r, http.StatusOK, st)
 }
 
-func (h *handler) classify(w http.ResponseWriter, r *http.Request) {
+func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
 	if h.p == nil {
 		h.send(w, r, http.StatusServiceUnavailable, "off")
 		return
 	}
 	c := caller(r)
+	pr, ok := LookupProfile(c.Profile)
+	if !ok { // LoadConfig refuses an unknown profile, so only a hand-built client gets here
+		h.send(w, r, http.StatusInternalServerError, "internal")
+		return
+	}
 	rl := h.logs.For(c.Name)
-	var req Request
+	var req ChooseRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	// The second Decode must hit EOF: it refuses a second object and any
 	// padding that pushes the body over the cap.
-	if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || !valid(req) {
+	if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || !validChoose(pr, req) {
 		rl.Count(kindBadRequest)
-		h.send(w, r, http.StatusBadRequest, "bad_request", "candidates", len(req.Candidates))
+		h.send(w, r, http.StatusBadRequest, "bad_request", "options", len(req.Options))
 		return
 	}
-	// The log entry for this call; Log.Record decides which of the text it keeps.
-	e := Entry{
-		Model: h.p.Name + "/" + h.p.Model, Options: len(req.Candidates),
-		Fields: map[string]string{"counterparty": req.Counterparty, "communication": req.Communication, "direction": req.Direction},
-	}
+	// From here the fields are what the provider will get (the profile's own, clipped);
+	// the log entry holds the same, and Log.Record decides which of the text it keeps.
+	req.Fields = pr.clipFields(req.Fields)
+	e := Entry{Model: h.p.Name + "/" + h.p.Model, Options: len(req.Options), Fields: req.Fields}
 	if err := h.l.Take(c.Name, c.DailyLimit); err != nil {
 		if errors.Is(err, ErrDailyLimit) {
 			e.At, e.Outcome = time.Now(), outDailyLimit
@@ -145,8 +150,9 @@ func (h *handler) classify(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// The call is counted from here: a rejected or failed answer still used it.
 	e.At = time.Now()
-	id, rejected, usage, err := h.p.Classify(r.Context(), req)
+	choice, rejected, usage, err := h.p.Choose(r.Context(), pr, c.Context, req)
 	e.Millis, e.TokensIn, e.TokensOut = time.Since(e.At).Milliseconds(), usage.In, usage.Out
 	if err != nil {
 		// The adapter folds a cancelled context into "unreachable", so look at
@@ -159,41 +165,69 @@ func (h *handler) classify(w http.ResponseWriter, r *http.Request) {
 			e.Outcome = outTimeout
 		}
 		rl.Record(e)
-		h.send(w, r, http.StatusBadGateway, "provider", "candidates", len(req.Candidates))
+		h.send(w, r, http.StatusBadGateway, "provider", "options", len(req.Options))
 		return
 	}
+	// The answer is an offered id or null, nothing else: Choose has checked it.
 	var ans struct {
-		CategoryID *int64 `json:"categoryId"`
+		Choice *string `json:"choice"`
 	}
 	switch {
 	case rejected:
 		e.Outcome = outRejected
-	case id == 0:
+	case choice == "":
 		e.Outcome = outNone
 	default:
-		ans.CategoryID, e.Outcome, e.AnswerID = &id, outAnswered, strconv.FormatInt(id, 10)
-		for _, cand := range req.Candidates {
-			if cand.ID == id {
-				e.AnswerLabel = cand.Path
+		ans.Choice, e.Outcome, e.AnswerID = &choice, outAnswered, choice
+		for _, o := range req.Options {
+			if o.ID == choice {
+				e.AnswerLabel = o.Label
 			}
 		}
 	}
 	rl.Record(e)
-	h.send(w, r, http.StatusOK, ans, "candidates", len(req.Candidates))
+	h.send(w, r, http.StatusOK, ans, "options", len(req.Options))
 }
 
-// valid holds what the adapter does not check: the shape a caller may send.
-func valid(r Request) bool {
-	if (r.Direction != "in" && r.Direction != "out") || len(r.Candidates) == 0 || len(r.Candidates) > maxCandidates {
+// validChoose holds what the adapter does not check: the shape a caller may send
+// for the client's profile. The field texts are not checked for length: they are
+// clipped, never refused.
+func validChoose(pr Profile, r ChooseRequest) bool {
+	if len(r.Fields) != len(pr.Fields) {
 		return false
 	}
-	seen := make(map[int64]bool, len(r.Candidates))
-	for _, c := range r.Candidates {
-		// A duplicate ID would make a duplicate enum value in the provider schema.
-		if c.ID <= 0 || seen[c.ID] || utf8.RuneCountInString(c.Path) > maxPathRunes {
+	for _, f := range pr.Fields {
+		v, ok := r.Fields[f.Name]
+		if !ok || (len(f.Enum) > 0 && !slices.Contains(f.Enum, v)) {
 			return false
 		}
-		seen[c.ID] = true
+	}
+	if len(r.Options) == 0 || len(r.Options) > pr.MaxOptions {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Options))
+	for _, o := range r.Options {
+		// A duplicate id would make a duplicate enum value in the provider schema, and
+		// "none" is the model's own way to say that nothing fits.
+		if !validOptionID(o.ID) || o.ID == "none" || seen[o.ID] || utf8.RuneCountInString(o.Label) > maxLabelRunes {
+			return false
+		}
+		seen[o.ID] = true
+	}
+	return true
+}
+
+// validOptionID is 1 to 64 characters from A-Za-z0-9_.:- and nothing else (no
+// space, no newline, nothing outside ASCII).
+func validOptionID(id string) bool {
+	if len(id) < 1 || len(id) > maxIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_.:-", c) >= 0) {
+			return false
+		}
 	}
 	return true
 }

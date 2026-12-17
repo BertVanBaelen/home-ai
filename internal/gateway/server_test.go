@@ -75,6 +75,16 @@ func (g *rig) withText() {
 // entries is the request log, newest first.
 func (g *rig) entries() []Entry { return g.rl.Snapshot(0, 0).Entries }
 
+// first is the newest entry of the request log; the test stops when there is none.
+func (g *rig) first(t *testing.T) Entry {
+	t.Helper()
+	e := g.entries()
+	if len(e) == 0 {
+		t.Fatal("the request log is empty")
+	}
+	return e[0]
+}
+
 // do sends one request; an empty token sends no Authorization header.
 func (g *rig) do(method, path, token, body string) (int, string) {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -86,12 +96,12 @@ func (g *rig) do(method, path, token, body string) (int, string) {
 	return rec.Code, strings.TrimSpace(rec.Body.String())
 }
 
-func (g *rig) classify(body string) (int, string) {
-	return g.do(http.MethodPost, "/v1/classify", testSecret, body)
+func (g *rig) choose(body string) (int, string) {
+	return g.do(http.MethodPost, "/v1/choose", testSecret, body)
 }
 
-// classifyJSON marshals testRequest after mut has changed it.
-func classifyJSON(t *testing.T, mut func(*Request)) string {
+// chooseJSON marshals testRequest after mut has changed it.
+func chooseJSON(t *testing.T, mut func(*ChooseRequest)) string {
 	t.Helper()
 	r := testRequest()
 	if mut != nil {
@@ -105,11 +115,11 @@ func classifyJSON(t *testing.T, mut func(*Request)) string {
 }
 
 func TestHandlerAuth(t *testing.T) {
-	g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
-	body := classifyJSON(t, nil)
+	g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
+	body := chooseJSON(t, nil)
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/v1/status"},
-		{http.MethodPost, "/v1/classify"},
+		{http.MethodPost, "/v1/choose"},
 	}
 	tokens := map[string]string{
 		"no token":         "",
@@ -147,7 +157,7 @@ func TestHandlerAuth(t *testing.T) {
 		}
 	}
 	if n := g.calls.Load(); n != 1 {
-		t.Errorf("provider calls = %d, want 1 (only the one authorised classify)", n)
+		t.Errorf("provider calls = %d, want 1 (only the one authorised choose)", n)
 	}
 
 	t.Run("healthz needs no token", func(t *testing.T) {
@@ -176,84 +186,26 @@ func TestHandlerAuth(t *testing.T) {
 	})
 }
 
-func TestClassifyValidation(t *testing.T) {
-	g := newRig(t, 1, reply(completion(`{"categoryId":"1"}`)))
-
-	many := func(n int) []Candidate {
-		c := make([]Candidate, n)
-		for i := range c {
-			c[i] = Candidate{ID: int64(i + 1), Path: "Wonen > Energie"}
-		}
-		return c
-	}
-	cases := map[string]string{
-		"direction uppercase":   classifyJSON(t, func(r *Request) { r.Direction = "IN" }),
-		"direction empty":       classifyJSON(t, func(r *Request) { r.Direction = "" }),
-		"direction other":       classifyJSON(t, func(r *Request) { r.Direction = "sideways" }),
-		"501 candidates":        classifyJSON(t, func(r *Request) { r.Candidates = many(501) }),
-		"empty candidate list":  classifyJSON(t, func(r *Request) { r.Candidates = []Candidate{} }),
-		"null candidate list":   classifyJSON(t, func(r *Request) { r.Candidates = nil }),
-		"duplicate id":          classifyJSON(t, func(r *Request) { r.Candidates = []Candidate{{1, "A"}, {2, "B"}, {1, "C"}} }),
-		"id zero":               classifyJSON(t, func(r *Request) { r.Candidates = []Candidate{{0, "A"}} }),
-		"id negative":           classifyJSON(t, func(r *Request) { r.Candidates = []Candidate{{-4, "A"}} }),
-		"path over 200":         classifyJSON(t, func(r *Request) { r.Candidates = []Candidate{{1, strings.Repeat("a", 201)}} }),
-		"path over 200 runes":   classifyJSON(t, func(r *Request) { r.Candidates = []Candidate{{1, strings.Repeat("é", 201)}} }),
-		"body over 64 KiB":      classifyJSON(t, func(r *Request) { r.Communication = strings.Repeat("a", 70<<10) }),
-		"padded over 64 KiB":    classifyJSON(t, nil) + strings.Repeat(" ", 65<<10),
-		"unknown field":         `{"counterparty":"x","communication":"y","direction":"in","candidates":[{"id":1,"path":"A"}],"amount":12.5}`,
-		"unknown candidate key": `{"counterparty":"x","communication":"y","direction":"in","candidates":[{"id":1,"path":"A","iban":"BE00"}]}`,
-		"id not an integer":     `{"counterparty":"x","communication":"y","direction":"in","candidates":[{"id":1.5,"path":"A"}]}`,
-		"not json":              `counterparty=x`,
-		"empty body":            ``,
-		"two objects":           classifyJSON(t, nil) + classifyJSON(t, nil),
-	}
-	for name, body := range cases {
-		if code, got := g.classify(body); code != http.StatusBadRequest || got != `{"error":"bad_request"}` {
-			t.Errorf("%s: got %d %s", name, code, got)
-		}
-	}
-	if n := g.calls.Load(); n != 0 {
-		t.Fatalf("provider calls = %d, want 0 for invalid requests", n)
-	}
-	// The cap is 1: if an invalid request had used a call, this one would be 429.
-	if code, got := g.classify(classifyJSON(t, nil)); code != http.StatusOK {
-		t.Fatalf("valid request after the invalid ones: got %d %s", code, got)
-	}
-
-	t.Run("the limits themselves are accepted", func(t *testing.T) {
-		g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
-		for name, mut := range map[string]func(*Request){
-			"500 candidates": func(r *Request) { r.Candidates = many(500) },
-			"path of 200":    func(r *Request) { r.Candidates = []Candidate{{1, strings.Repeat("é", 200)}} },
-			"direction in":   func(r *Request) { r.Direction = "in" },
-		} {
-			if code, got := g.classify(classifyJSON(t, mut)); code != http.StatusOK {
-				t.Errorf("%s: got %d %s", name, code, got)
-			}
-		}
-	})
-}
-
-func TestClassifyHappyPath(t *testing.T) {
-	answer := `{"categoryId":"2"}`
+func TestChooseHappyPath(t *testing.T) {
+	answer := `{"choice":"2"}`
 	g := newRig(t, 10, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, completion(answer)) })
 
-	code, got := g.classify(classifyJSON(t, nil))
-	if code != http.StatusOK || got != `{"categoryId":2}` {
+	code, got := g.choose(chooseJSON(t, nil))
+	if code != http.StatusOK || got != `{"choice":"2"}` {
 		t.Fatalf("pick: got %d %s", code, got)
 	}
 
-	answer = `{"categoryId":"none"}`
-	if code, got = g.classify(classifyJSON(t, nil)); code != http.StatusOK || got != `{"categoryId":null}` {
+	answer = `{"choice":"none"}`
+	if code, got = g.choose(chooseJSON(t, nil)); code != http.StatusOK || got != `{"choice":null}` {
 		t.Fatalf("none: got %d %s", code, got)
 	}
 
-	answer = `{"categoryId":"99"}` // not a candidate: dropped by the adapter
-	if code, got = g.classify(classifyJSON(t, nil)); code != http.StatusOK || got != `{"categoryId":null}` {
-		t.Fatalf("not a candidate: got %d %s", code, got)
+	answer = `{"choice":"99"}` // not offered: dropped by the adapter
+	if code, got = g.choose(chooseJSON(t, nil)); code != http.StatusOK || got != `{"choice":null}` {
+		t.Fatalf("not offered: got %d %s", code, got)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/classify", strings.NewReader(classifyJSON(t, nil)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/choose", strings.NewReader(chooseJSON(t, nil)))
 	req.Header.Set("Authorization", "Bearer "+testSecret)
 	rec := httptest.NewRecorder()
 	g.h.ServeHTTP(rec, req)
@@ -262,12 +214,12 @@ func TestClassifyHappyPath(t *testing.T) {
 	}
 }
 
-func TestClassifyDailyLimit(t *testing.T) {
-	g := newRig(t, 1, reply(completion(`{"categoryId":"1"}`)))
-	if code, got := g.classify(classifyJSON(t, nil)); code != http.StatusOK || got != `{"categoryId":1}` {
+func TestChooseDailyLimit(t *testing.T) {
+	g := newRig(t, 1, reply(completion(`{"choice":"1"}`)))
+	if code, got := g.choose(chooseJSON(t, nil)); code != http.StatusOK || got != `{"choice":"1"}` {
 		t.Fatalf("first: got %d %s", code, got)
 	}
-	code, got := g.classify(classifyJSON(t, nil))
+	code, got := g.choose(chooseJSON(t, nil))
 	if code != http.StatusTooManyRequests || got != `{"error":"daily_limit"}` {
 		t.Fatalf("second: got %d %s", code, got)
 	}
@@ -276,11 +228,11 @@ func TestClassifyDailyLimit(t *testing.T) {
 	}
 }
 
-func TestClassifyLimiterFails(t *testing.T) {
-	g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+func TestChooseLimiterFails(t *testing.T) {
+	g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
 	// A counter file in a folder that does not exist cannot be saved.
 	g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), time.Now))
-	code, got := g.classify(classifyJSON(t, nil))
+	code, got := g.choose(chooseJSON(t, nil))
 	if code != http.StatusInternalServerError || got != `{"error":"internal"}` {
 		t.Fatalf("got %d %s", code, got)
 	}
@@ -289,7 +241,7 @@ func TestClassifyLimiterFails(t *testing.T) {
 	}
 }
 
-func TestClassifyProviderDown(t *testing.T) {
+func TestChooseProviderDown(t *testing.T) {
 	cases := map[string]http.HandlerFunc{
 		"status 500": func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", http.StatusInternalServerError) },
 		"status 401": func(w http.ResponseWriter, r *http.Request) { http.Error(w, "bad key", http.StatusUnauthorized) },
@@ -301,7 +253,7 @@ func TestClassifyProviderDown(t *testing.T) {
 	}
 	for name, prov := range cases {
 		g := newRig(t, 10, prov)
-		code, got := g.classify(classifyJSON(t, nil))
+		code, got := g.choose(chooseJSON(t, nil))
 		if code != http.StatusBadGateway || got != `{"error":"provider"}` {
 			t.Errorf("%s: got %d %s", name, code, got)
 		}
@@ -317,7 +269,7 @@ func TestClassifyProviderDown(t *testing.T) {
 		logs := NewLogs(LogSize, []LogSpec{{Name: "saldo"}})
 		clients := []Client{{Name: "saldo", Secret: testSecret, Profile: "saldo-categorise", DailyLimit: 5}}
 		h := NewHandler(clients, &p, NewLimiter(filepath.Join(t.TempDir(), "l.json"), time.Now), slog.New(slog.NewTextHandler(io.Discard, nil)), logs)
-		req := httptest.NewRequest(http.MethodPost, "/v1/classify", strings.NewReader(classifyJSON(t, nil)))
+		req := httptest.NewRequest(http.MethodPost, "/v1/choose", strings.NewReader(chooseJSON(t, nil)))
 		req.Header.Set("Authorization", "Bearer "+testSecret)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -330,11 +282,11 @@ func TestClassifyProviderDown(t *testing.T) {
 	})
 }
 
-func TestClassifyClientGone(t *testing.T) {
-	g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+func TestChooseClientGone(t *testing.T) {
+	g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	req := httptest.NewRequest(http.MethodPost, "/v1/classify", strings.NewReader(classifyJSON(t, nil))).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/v1/choose", strings.NewReader(chooseJSON(t, nil))).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+testSecret)
 	rec := httptest.NewRecorder()
 	g.h.ServeHTTP(rec, req)
@@ -354,9 +306,9 @@ func TestClassifyClientGone(t *testing.T) {
 
 func TestOff(t *testing.T) {
 	g := newRig(t, 10, nil)
-	code, got := g.classify(classifyJSON(t, nil))
+	code, got := g.choose(chooseJSON(t, nil))
 	if code != http.StatusServiceUnavailable || got != `{"error":"off"}` {
-		t.Fatalf("classify: got %d %s", code, got)
+		t.Fatalf("choose: got %d %s", code, got)
 	}
 	code, got = g.do(http.MethodGet, "/v1/status", testSecret, "")
 	var st struct {
@@ -374,7 +326,7 @@ func TestOff(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
-	g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+	g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
 	code, got := g.do(http.MethodGet, "/v1/status", testSecret, "")
 	if code != http.StatusOK {
 		t.Fatalf("got %d %s", code, got)
@@ -385,8 +337,8 @@ func TestStatus(t *testing.T) {
 		t.Errorf("status = %s\nwant %s", got, want)
 	}
 	// usedToday follows the limiter.
-	g.classify(classifyJSON(t, nil))
-	g.classify(classifyJSON(t, nil))
+	g.choose(chooseJSON(t, nil))
+	g.choose(chooseJSON(t, nil))
 	if _, got = g.do(http.MethodGet, "/v1/status", testSecret, ""); !strings.Contains(got, `"limit":{"perDay":10,"usedToday":2}`) {
 		t.Errorf("status after two calls = %s", got)
 	}
@@ -419,25 +371,25 @@ func TestNothingLeaks(t *testing.T) {
 		steps()
 		seen = append(seen, g.log.String())
 	}
-	body := classifyJSON(t, func(r *Request) { r.Communication, r.Counterparty = comm, cpty })
+	body := chooseJSON(t, func(r *ChooseRequest) { r.Fields["communication"], r.Fields["counterparty"] = comm, cpty })
 	record := func(code int, got string) { seen = append(seen, got) }
 
 	down := newRig(t, 2, echo)
 	run(down, func() {
-		record(down.classify(body))
-		record(down.classify(body))
-		record(down.classify(body)) // third call is over the cap
-		record(down.do(http.MethodPost, "/v1/classify", wrong, body))
+		record(down.choose(body))
+		record(down.choose(body))
+		record(down.choose(body)) // third call is over the cap
+		record(down.do(http.MethodPost, "/v1/choose", wrong, body))
 		record(down.do(http.MethodGet, "/v1/status", wrong, ""))
-		record(down.classify(strings.Repeat("{", 100)))
+		record(down.choose(strings.Repeat("{", 100)))
 	})
-	up := newRig(t, 2, reply(completion(`{"categoryId":"none"}`)))
+	up := newRig(t, 2, reply(completion(`{"choice":"none"}`)))
 	run(up, func() {
-		record(up.classify(body))
+		record(up.choose(body))
 		record(up.do(http.MethodGet, "/v1/status", testSecret, ""))
 	})
 	off := newRig(t, 2, nil)
-	run(off, func() { record(off.classify(body)) })
+	run(off, func() { record(off.choose(body)) })
 
 	for i, s := range seen {
 		for _, secret := range secrets {
@@ -451,7 +403,7 @@ func TestNothingLeaks(t *testing.T) {
 	}
 }
 
-func TestClassifyRecordsEachOutcome(t *testing.T) {
+func TestChooseRecordsEachOutcome(t *testing.T) {
 	usage := `{"prompt_tokens":70,"completion_tokens":6}`
 	slow := func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -470,9 +422,9 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 		answerLabel string
 		tokens      bool
 	}{
-		{"answered", reply(withUsage(`{"categoryId":"2"}`, usage)), 0, 200, "answered", "2", "Eten > Supermarkt", true},
-		{"none", reply(withUsage(`{"categoryId":"none"}`, usage)), 0, 200, "none", "", "", true},
-		{"rejected foreign id", reply(withUsage(`{"categoryId":"99"}`, usage)), 0, 200, "rejected", "", "", true},
+		{"answered", reply(withUsage(`{"choice":"2"}`, usage)), 0, 200, "answered", "2", "Eten > Supermarkt", true},
+		{"none", reply(withUsage(`{"choice":"none"}`, usage)), 0, 200, "none", "", "", true},
+		{"rejected foreign id", reply(withUsage(`{"choice":"99"}`, usage)), 0, 200, "rejected", "", "", true},
 		{"rejected prose", reply(completion(`I think this is groceries.`)), 0, 200, "rejected", "", "", false},
 		{"provider status 500", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", 500) }, 0, 502, "provider_error", "", "", false},
 		{"provider status 401", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "bad key", 401) }, 0, 502, "provider_error", "", "", false},
@@ -486,7 +438,7 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 			if c.timeout > 0 {
 				g.p.Client.Timeout = c.timeout
 			}
-			if code, got := g.classify(classifyJSON(t, nil)); code != c.wantStatus {
+			if code, got := g.choose(chooseJSON(t, nil)); code != c.wantStatus {
 				t.Fatalf("status = %d %s, want %d", code, got, c.wantStatus)
 			}
 			e := g.entries()
@@ -514,10 +466,10 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 	}
 
 	t.Run("daily limit: recorded, no provider call, no duration", func(t *testing.T) {
-		g := newRig(t, 1, reply(withUsage(`{"categoryId":"1"}`, usage)))
+		g := newRig(t, 1, reply(withUsage(`{"choice":"1"}`, usage)))
 		g.withText()
-		g.classify(classifyJSON(t, nil))
-		code, _ := g.classify(classifyJSON(t, func(r *Request) { r.Direction = "in" }))
+		g.choose(chooseJSON(t, nil))
+		code, _ := g.choose(chooseJSON(t, func(r *ChooseRequest) { r.Fields["direction"] = "in" }))
 		if code != http.StatusTooManyRequests {
 			t.Fatalf("second call: %d", code)
 		}
@@ -539,18 +491,18 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 	t.Run("the duration is the provider call", func(t *testing.T) {
 		g := newRig(t, 10, func(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(40 * time.Millisecond)
-			io.WriteString(w, completion(`{"categoryId":"1"}`))
+			io.WriteString(w, completion(`{"choice":"1"}`))
 		})
-		g.classify(classifyJSON(t, nil))
+		g.choose(chooseJSON(t, nil))
 		if e := g.entries(); len(e) != 1 || e[0].Millis < 35 {
 			t.Errorf("entries = %+v, want Millis of at least 35", e)
 		}
 	})
 
 	t.Run("a call the limiter could not count is no entry", func(t *testing.T) {
-		g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+		g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
 		g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), time.Now))
-		if code, _ := g.classify(classifyJSON(t, nil)); code != http.StatusInternalServerError {
+		if code, _ := g.choose(chooseJSON(t, nil)); code != http.StatusInternalServerError {
 			t.Fatalf("status = %d", code)
 		}
 		if e := g.entries(); len(e) != 0 {
@@ -559,10 +511,10 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 	})
 
 	t.Run("newest first, one entry per call", func(t *testing.T) {
-		g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+		g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
 		g.withText()
 		for _, dir := range []string{"in", "out", "in"} {
-			g.classify(classifyJSON(t, func(r *Request) { r.Direction = dir }))
+			g.choose(chooseJSON(t, func(r *ChooseRequest) { r.Fields["direction"] = dir }))
 		}
 		e := g.entries()
 		if len(e) != 3 || e[0].Fields["direction"] != "in" || e[1].Fields["direction"] != "out" || e[2].Fields["direction"] != "in" || e[0].At.Before(e[2].At) {
@@ -571,16 +523,16 @@ func TestClassifyRecordsEachOutcome(t *testing.T) {
 	})
 }
 
-func TestClassifyLogText(t *testing.T) {
+func TestChooseLogText(t *testing.T) {
 	const (
 		cpty = "Bakkerij \"Jan\" <b>Lekker</b>"
 		comm = "Brood en koeken\nvoor de feestdag"
 	)
-	body := classifyJSON(t, func(r *Request) { r.Counterparty, r.Communication = cpty, comm })
+	body := chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["communication"] = cpty, comm })
 
 	t.Run("off (the default): no text anywhere in what the page can read", func(t *testing.T) {
-		g := newRig(t, 10, reply(completion(`{"categoryId":"2"}`)))
-		g.classify(body)
+		g := newRig(t, 10, reply(completion(`{"choice":"2"}`)))
+		g.choose(body)
 		s := g.rl.Snapshot(0, 0)
 		raw, _ := json.Marshal(s)
 		for _, text := range []string{"Bakkerij", "Brood", "Eten", "Supermarkt"} {
@@ -588,17 +540,20 @@ func TestClassifyLogText(t *testing.T) {
 				t.Errorf("the log holds %q with the option off: %s", text, raw)
 			}
 		}
+		if len(s.Entries) == 0 {
+			t.Fatal("the request log is empty")
+		}
 		e := s.Entries[0]
 		if s.ShowText || e.Outcome != "answered" || e.Options != 0 || e.AnswerID != "" || e.Fields != nil {
 			t.Errorf("snapshot = %+v", s)
 		}
 	})
 
-	t.Run("on: the text as received, the number of candidates and the answer", func(t *testing.T) {
-		g := newRig(t, 10, reply(completion(`{"categoryId":"3"}`)))
+	t.Run("on: the text as received, the number of options and the answer", func(t *testing.T) {
+		g := newRig(t, 10, reply(completion(`{"choice":"3"}`)))
 		g.withText()
-		g.classify(body)
-		e := g.entries()[0]
+		g.choose(body)
+		e := g.first(t)
 		if e.Fields["counterparty"] != cpty || e.Fields["communication"] != comm || e.Fields["direction"] != "out" || len(e.Fields) != 3 ||
 			e.Options != 3 || e.AnswerID != "3" || e.AnswerLabel != "Vervoer > Brandstof" {
 			t.Errorf("entry = %+v", e)
@@ -606,15 +561,15 @@ func TestClassifyLogText(t *testing.T) {
 	})
 
 	t.Run("on: a long text is cut at 200 characters, the call itself is not", func(t *testing.T) {
-		g := newRig(t, 10, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, completion(`{"categoryId":"1"}`)) })
+		g := newRig(t, 10, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, completion(`{"choice":"1"}`)) })
 		g.withText()
-		long := classifyJSON(t, func(r *Request) {
-			r.Counterparty, r.Communication = strings.Repeat("é", 5000), strings.Repeat("x", 9000)
+		long := chooseJSON(t, func(r *ChooseRequest) {
+			r.Fields["counterparty"], r.Fields["communication"] = strings.Repeat("é", 5000), strings.Repeat("x", 9000)
 		})
-		if code, got := g.classify(long); code != http.StatusOK {
+		if code, got := g.choose(long); code != http.StatusOK {
 			t.Fatalf("got %d %s", code, got)
 		}
-		e := g.entries()[0]
+		e := g.first(t)
 		if n := len([]rune(e.Fields["counterparty"])); n != 200 {
 			t.Errorf("counterparty has %d characters", n)
 		}
@@ -624,11 +579,11 @@ func TestClassifyLogText(t *testing.T) {
 	})
 
 	t.Run("on: a refused daily-limit call keeps its text too", func(t *testing.T) {
-		g := newRig(t, 1, reply(completion(`{"categoryId":"1"}`)))
+		g := newRig(t, 1, reply(completion(`{"choice":"1"}`)))
 		g.withText()
-		g.classify(body)
-		g.classify(body)
-		if e := g.entries()[0]; e.Outcome != "daily_limit" || e.Fields["counterparty"] != cpty || e.AnswerLabel != "" {
+		g.choose(body)
+		g.choose(body)
+		if e := g.first(t); e.Outcome != "daily_limit" || e.Fields["counterparty"] != cpty || e.AnswerLabel != "" {
 			t.Errorf("entry = %+v", e)
 		}
 	})
@@ -636,13 +591,13 @@ func TestClassifyLogText(t *testing.T) {
 
 func TestRefusedRequestsAreOnlyCounted(t *testing.T) {
 	const secretText = "Verboden-tekst-5521"
-	g := newRig(t, 10, reply(completion(`{"categoryId":"1"}`)))
+	g := newRig(t, 10, reply(completion(`{"choice":"1"}`)))
 	g.withText() // even with text on, a request that was refused leaves no text behind
-	valid := classifyJSON(t, func(r *Request) { r.Counterparty, r.Communication = secretText, secretText })
-	invalid := classifyJSON(t, func(r *Request) { r.Counterparty, r.Direction = secretText, "sideways" })
+	valid := chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["communication"] = secretText, secretText })
+	invalid := chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["direction"] = secretText, "sideways" })
 
 	for _, tok := range []string{"", "wrong-token-1", strings.Repeat("x", len(testSecret))} {
-		if code, _ := g.do(http.MethodPost, "/v1/classify", tok, valid); code != http.StatusUnauthorized {
+		if code, _ := g.do(http.MethodPost, "/v1/choose", tok, valid); code != http.StatusUnauthorized {
 			t.Fatalf("token %q: %d", tok, code)
 		}
 	}
@@ -650,7 +605,7 @@ func TestRefusedRequestsAreOnlyCounted(t *testing.T) {
 		t.Fatalf("status with a wrong token: %d", code)
 	}
 	for i := 0; i < 2; i++ {
-		if code, _ := g.classify(invalid); code != http.StatusBadRequest {
+		if code, _ := g.choose(invalid); code != http.StatusBadRequest {
 			t.Fatalf("invalid request: %d", code)
 		}
 	}
@@ -674,19 +629,19 @@ func TestRefusedRequestsAreOnlyCounted(t *testing.T) {
 }
 
 func TestHandlerWithoutRequestLog(t *testing.T) {
-	g := newRig(t, 1, reply(completion(`{"categoryId":"1"}`)))
+	g := newRig(t, 1, reply(completion(`{"choice":"1"}`)))
 	g.logs = nil // no log at all: NewHandler(..., nil)
 	g.withLimiter(g.l)
-	if code, got := g.classify(classifyJSON(t, nil)); code != http.StatusOK || got != `{"categoryId":1}` {
-		t.Fatalf("classify: %d %s", code, got)
+	if code, got := g.choose(chooseJSON(t, nil)); code != http.StatusOK || got != `{"choice":"1"}` {
+		t.Fatalf("choose: %d %s", code, got)
 	}
-	if code, _ := g.classify(classifyJSON(t, nil)); code != http.StatusTooManyRequests {
-		t.Fatalf("second classify: %d", code)
+	if code, _ := g.choose(chooseJSON(t, nil)); code != http.StatusTooManyRequests {
+		t.Fatalf("second choose: %d", code)
 	}
-	if code, _ := g.classify("{"); code != http.StatusBadRequest {
+	if code, _ := g.choose("{"); code != http.StatusBadRequest {
 		t.Fatalf("bad request: %d", code)
 	}
-	if code, _ := g.do(http.MethodPost, "/v1/classify", "nope", ""); code != http.StatusUnauthorized {
+	if code, _ := g.do(http.MethodPost, "/v1/choose", "nope", ""); code != http.StatusUnauthorized {
 		t.Fatalf("wrong token: %d", code)
 	}
 }
