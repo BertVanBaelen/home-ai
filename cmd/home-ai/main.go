@@ -103,6 +103,14 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 		log.Info("client", "name", c.Name, "profile", c.Profile, "daily_limit", c.DailyLimit, "show_requests", c.ShowRequests)
 	}
 	log.Info("request page", "addr", ingressLn.Addr().String())
+	// Computed once: the request page shows it at the top and the log says it here, so the
+	// installer knows what to enter as the host in a client add-on.
+	address := ownAddress(os.Hostname)
+	if address == "" {
+		log.Warn("clients reach this add-on at an address that is not known: the hostname cannot be read")
+	} else {
+		log.Info("clients reach this add-on at", "address", address)
+	}
 
 	limiter := gateway.NewLimiter(limitPath, time.Now)
 	requests := gateway.NewLogs(gateway.LogSize, specs) // shared: the API writes them, the page reads them
@@ -112,7 +120,7 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 	}{
 		// A choose call waits up to 60 s for the provider.
 		{newServer(gateway.NewHandler(cfg.Clients, p, limiter, log, requests), 90*time.Second, log), ln},
-		{newServer(gateway.NewUIHandler(requests, limiter, cfg.Clients), 10*time.Second, log), ingressLn},
+		{newServer(gateway.NewUIHandler(requests, limiter, cfg.Clients, address), 10*time.Second, log), ingressLn},
 	}
 	errc := make(chan error, len(servers))
 	for _, s := range servers {
@@ -142,6 +150,18 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 		log.Info("stopped")
 	}
 	return first
+}
+
+// ownAddress is where the clients reach this add-on: the hostname the container
+// reports for itself and the API port. It is "" when the hostname cannot be read.
+// UNVERIFIED: that the hostname equals the name other add-ons resolve on the real
+// server; the owner checks it there.
+func ownAddress(hostname func() (string, error)) string {
+	h, err := hostname()
+	if err != nil || h == "" {
+		return ""
+	}
+	return h + listenAddr
 }
 
 func newServer(h http.Handler, writeTimeout time.Duration, log *slog.Logger) *http.Server {

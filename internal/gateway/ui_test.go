@@ -6,15 +6,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 const (
-	supervisor = "172.30.32.2:48123" // a request as the Supervisor's Ingress proxy makes it
-	wantCSP    = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'"
+	supervisor  = "172.30.32.2:48123" // a request as the Supervisor's Ingress proxy makes it
+	wantCSP     = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'"
+	testAddress = "ha-box:8099" // the gateway's own address as the page is given it
 )
 
 // uiRig is the page handler for one client "saldo" whose log holds one call with
@@ -37,7 +40,7 @@ func uiRig(t *testing.T, showText bool) (h http.Handler, rl *Log, l *Limiter) {
 		}
 	}
 	clients := []Client{{Name: "saldo", Secret: testSecret, Profile: "saldo-categorise", DailyLimit: 300, ShowRequests: showText}}
-	return NewUIHandler(logs, l, clients), rl, l
+	return NewUIHandler(logs, l, clients, testAddress), rl, l
 }
 
 // uiDo sends one request as the given remote address and returns the recorder.
@@ -71,6 +74,7 @@ func TestUIOnlyTheSupervisorGetsIn(t *testing.T) {
 	}
 	paths := []struct{ method, path string }{
 		{"GET", "/"}, {"GET", "/app.js"}, {"GET", "/app.css"}, {"GET", "/api/log"},
+		{"GET", "/api/log?client=saldo"}, {"GET", "/api/log?client=nope"}, {"GET", "/api/log?client=a&client=b"}, // the guard answers before the parameter is read
 		{"GET", "/nothing"}, {"POST", "/"}, {"POST", "/v1/choose"}, {"GET", "/healthz"},
 	}
 	for name, remote := range remotes {
@@ -79,7 +83,8 @@ func TestUIOnlyTheSupervisorGetsIn(t *testing.T) {
 			if rec.Code != http.StatusForbidden {
 				t.Errorf("%s %s %s from %s: %d, want 403", name, p.method, p.path, remote, rec.Code)
 			}
-			if body := rec.Body.String(); strings.Contains(body, "Voorschot") || strings.Contains(body, "script") || strings.Contains(body, "gemini") {
+			if body := rec.Body.String(); strings.Contains(body, "Voorschot") || strings.Contains(body, "script") || strings.Contains(body, "gemini") ||
+				strings.Contains(body, "unknown_client") || strings.Contains(body, testAddress) || strings.Contains(body, "saldo") {
 				t.Errorf("%s %s from %s: the 403 body holds data: %s", p.method, p.path, remote, body)
 			}
 		}
@@ -211,7 +216,15 @@ func TestUILogJSON(t *testing.T) {
 
 	t.Run("text off: the JSON has no text and says so", func(t *testing.T) {
 		h, _, _ := uiRig(t, false)
-		body := uiDo(h, "GET", "/api/log", supervisor, nil).Body.String()
+		raw := uiDo(h, "GET", "/api/log", supervisor, nil).Body.String()
+		// The profile's field names (fieldOrder) are no text of a call; what must be gone are the fields themselves.
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &m); err != nil || string(m["fieldOrder"]) != `["counterparty","communication","direction"]` {
+			t.Fatalf("not the page JSON: %v %s", err, raw)
+		}
+		delete(m, "fieldOrder")
+		b, _ := json.Marshal(m)
+		body := string(b)
 		for _, text := range []string{"script", "Voorschot", "Eten", "counterparty", "communication", "fields", "answerLabel"} {
 			if strings.Contains(body, text) {
 				t.Errorf("the JSON holds %q with the option off: %s", text, body)
@@ -225,21 +238,280 @@ func TestUILogJSON(t *testing.T) {
 	t.Run("a call that went through the API shows up on the page", func(t *testing.T) {
 		g := newRig(t, 5, reply(withUsage(`{"choice":"2"}`, `{"prompt_tokens":70,"completion_tokens":6}`)))
 		g.withText()
-		h := NewUIHandler(g.logs, g.l, g.clients)
+		h := NewUIHandler(g.logs, g.l, g.clients, testAddress)
 		g.choose(chooseJSON(t, nil))
 		g.do(http.MethodPost, "/v1/choose", "wrong-token", "{}")
-		var got Snapshot
-		if err := json.Unmarshal(uiDo(h, "GET", "/api/log", supervisor, nil).Body.Bytes(), &got); err != nil {
-			t.Fatal(err)
-		}
+		code, body := uiGet(h, "/api/log")
+		got := decodePage(t, code, body)
 		if len(got.Entries) != 1 || got.Entries[0].Outcome != "answered" || got.Entries[0].Model != "custom/test-model" ||
 			got.Entries[0].AnswerLabel != "Eten > Supermarkt" || *got.Entries[0].TokensIn != 70 {
 			t.Errorf("entries = %+v", got.Entries)
 		}
-		if got.Stats.CallsToday != 1 || got.Stats.DailyCap != 5 || got.Stats.Counts["auth_failed"] != 1 {
-			t.Errorf("stats = %+v", got.Stats)
+		// A 401 is counted once for the whole gateway, not in the client's own figures.
+		if got.Stats.CallsToday != 1 || got.Stats.DailyCap != 5 || got.AuthFailed != 1 || len(got.Stats.Counts) != 1 || got.Stats.Counts["answered"] != 1 {
+			t.Errorf("stats = %+v, authFailed %d", got.Stats, got.AuthFailed)
 		}
 	})
+}
+
+// uiGet asks the page's API for path as the Supervisor.
+func uiGet(h http.Handler, path string) (int, string) {
+	rec := uiDo(h, "GET", path, supervisor, nil)
+	return rec.Code, rec.Body.String()
+}
+
+// pageJSON is what GET /api/log returns. It is declared here, not taken from the
+// handler, so a wrong JSON key in the handler fails a test.
+type pageJSON struct {
+	Address    string   `json:"address"`
+	AuthFailed int64    `json:"authFailed"`
+	Clients    []string `json:"clients"`
+	Client     string   `json:"client"`
+	FieldOrder []string `json:"fieldOrder"`
+	ShowText   bool     `json:"showText"`
+	Entries    []Entry  `json:"entries"`
+	Stats      Stats    `json:"stats"`
+}
+
+func decodePage(t *testing.T, code int, body string) pageJSON {
+	t.Helper()
+	var p pageJSON
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &p) != nil {
+		t.Fatalf("got %d %s", code, body)
+	}
+	return p
+}
+
+// pageRig is two clients that have each made calls: alpha (cap 4) one call with
+// "Alpha-tegenpartij", bravo (cap 9) two calls, one of them with a hostile
+// communication. Both keep their text.
+func pageRig(t *testing.T) (*rig, http.Handler) {
+	t.Helper()
+	g := clientsRig(t, twoClients(4, 9), reply(completion(`{"choice":"2"}`)))
+	call := func(secret, cpty, comm string) {
+		body := chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"], r.Fields["communication"] = cpty, comm })
+		if code, got := g.do(http.MethodPost, "/v1/choose", secret, body); code != http.StatusOK {
+			t.Fatalf("call as %s: %d %s", cpty, code, got)
+		}
+	}
+	call(alphaSecret, "Alpha-tegenpartij", "Alpha-mededeling")
+	call(bravoSecret, "Bravo-tegenpartij", "Voorschot "+hostileImg)
+	call(bravoSecret, "Bravo-tegenpartij", "Tweede")
+	return g, NewUIHandler(g.logs, g.l, g.clients, testAddress)
+}
+
+const hostileImg = `<img src=x onerror=alert(1)>`
+
+func TestUIClientSelector(t *testing.T) {
+	_, h := pageRig(t)
+	wantClients := []string{"alpha", "bravo"}
+
+	t.Run("no parameter: the first client", func(t *testing.T) {
+		code, body := uiGet(h, "/api/log")
+		got := decodePage(t, code, body)
+		if got.Client != "alpha" || !slices.Equal(got.Clients, wantClients) || got.Address != testAddress || !got.ShowText {
+			t.Errorf("page = %s", body)
+		}
+		if len(got.Entries) != 1 || got.Entries[0].Fields["counterparty"] != "Alpha-tegenpartij" {
+			t.Errorf("entries = %+v", got.Entries)
+		}
+		// The stats are alpha's own: its limiter count and its cap.
+		if got.Stats.CallsToday != 1 || got.Stats.DailyCap != 4 || got.Stats.Calls != 1 {
+			t.Errorf("stats = %+v", got.Stats)
+		}
+		if strings.Contains(body, "Bravo") || strings.Contains(body, "Voorschot") {
+			t.Errorf("bravo's text is in alpha's page: %s", body)
+		}
+		// The page learns the order of the profile's fields from the page data.
+		if !slices.Equal(got.FieldOrder, []string{"counterparty", "communication", "direction"}) {
+			t.Errorf("fieldOrder = %v", got.FieldOrder)
+		}
+		// The first client by name or by default is the same page.
+		if _, named := uiGet(h, "/api/log?client=alpha"); named != body {
+			t.Errorf("?client=alpha differs from no parameter:\n%s\n%s", named, body)
+		}
+		// A parameter that is not "client" changes nothing.
+		if _, other := uiGet(h, "/api/log?other=1"); other != body {
+			t.Errorf("an unrelated parameter changed the answer: %s", other)
+		}
+	})
+
+	t.Run("?client=bravo: bravo only", func(t *testing.T) {
+		code, body := uiGet(h, "/api/log?client=bravo")
+		got := decodePage(t, code, body)
+		if got.Client != "bravo" || !slices.Equal(got.Clients, wantClients) || got.Address != testAddress {
+			t.Errorf("page = %s", body)
+		}
+		if len(got.Entries) != 2 || got.Entries[0].Fields["communication"] != "Tweede" || got.Entries[1].Fields["communication"] != "Voorschot "+hostileImg {
+			t.Errorf("entries = %+v", got.Entries)
+		}
+		if got.Stats.CallsToday != 2 || got.Stats.DailyCap != 9 || got.Stats.Calls != 2 {
+			t.Errorf("stats = %+v, want bravo's 2 of 9", got.Stats)
+		}
+		if strings.Contains(body, "Alpha") { // the selector lists "alpha" by name, no more
+			t.Errorf("alpha's text is in bravo's page: %s", body)
+		}
+		// The hostile communication is JSON text: the angle brackets are escaped and decode to the same text.
+		if strings.Contains(body, "<img") || strings.Contains(body, "<") || !strings.Contains(body, `Voorschot \u003cimg src=x onerror=alert(1)\u003e`) {
+			t.Errorf("the page JSON holds raw markup or lost the text: %s", body)
+		}
+	})
+
+	t.Run("a client's own text appears only on its own page", func(t *testing.T) {
+		_, a := uiGet(h, "/api/log?client=alpha")
+		_, b := uiGet(h, "/api/log?client=bravo")
+		for _, s := range []string{"Alpha-tegenpartij", "Alpha-mededeling"} {
+			if strings.Contains(b, s) || !strings.Contains(a, s) {
+				t.Errorf("%q: on bravo's page %v, on alpha's page %v", s, strings.Contains(b, s), strings.Contains(a, s))
+			}
+		}
+		for _, s := range []string{"Bravo-tegenpartij", "Tweede", "Voorschot"} {
+			if strings.Contains(a, s) || !strings.Contains(b, s) {
+				t.Errorf("%q: on alpha's page %v, on bravo's page %v", s, strings.Contains(a, s), strings.Contains(b, s))
+			}
+		}
+		// Neither page holds a secret or the other's context.
+		for _, s := range []string{alphaSecret, bravoSecret, "Bravo-context-text", testKey} {
+			if strings.Contains(a, s) || strings.Contains(b, s) {
+				t.Errorf("a page holds %q", s)
+			}
+		}
+	})
+
+	t.Run("a bad client parameter is always the same fixed error", func(t *testing.T) {
+		const fixed = `{"error":"unknown_client"}` + "\n"
+		queries := map[string]string{
+			"empty":                       "?client=",
+			"unknown":                     "?client=nope",
+			"repeated":                    "?client=alpha&client=bravo",
+			"repeated, same name":         "?client=alpha&client=alpha",
+			"repeated, one empty":         "?client=alpha&client=",
+			"a path":                      "?client=../alpha",
+			"an escaped path":             "?client=..%2Falpha",
+			"another case":                "?client=ALPHA",
+			"a name and a space":          "?client=alpha%20",
+			"a name and a NUL":            "?client=alpha%00",
+			"a name and a newline":        "?client=alpha%0Abravo",
+			"markup":                      "?client=%3Cscript%3Ealert(1)%3C/script%3E",
+			"a bad escape":                "?client=%zz",
+			"a semicolon":                 "?client=alpha;bravo",
+			"300 characters":              "?client=" + strings.Repeat("a", 300),
+			"41 characters":               "?client=" + strings.Repeat("a", 41),
+			"300 characters, a real name": "?client=alpha" + strings.Repeat("a", 295),
+			"a long repeated list":        "?client=alpha" + strings.Repeat("&client=alpha", 50),
+		}
+		for name, q := range queries {
+			rec := uiDo(h, "GET", "/api/log"+q, supervisor, nil)
+			if rec.Code != http.StatusBadRequest || rec.Body.String() != fixed {
+				t.Errorf("%s (%.60s): got %d %.120s", name, q, rec.Code, rec.Body)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+				t.Errorf("%s: Content-Type %q", name, ct)
+			}
+			if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Security-Policy") != wantCSP {
+				t.Errorf("%s: the error lacks the page's headers: %v", name, rec.Header())
+			}
+		}
+	})
+}
+
+func TestUIWithoutClients(t *testing.T) {
+	newH := func(address string) http.Handler {
+		return NewUIHandler(NewLogs(LogSize, nil), NewLimiter(filepath.Join(t.TempDir(), "limit.json"), time.Now), nil, address)
+	}
+	t.Run("an empty snapshot that still has the address", func(t *testing.T) {
+		code, body := uiGet(newH(testAddress), "/api/log")
+		got := decodePage(t, code, body)
+		if got.Address != testAddress || got.Client != "" || len(got.Clients) != 0 || len(got.Entries) != 0 || got.Stats.Calls != 0 || got.AuthFailed != 0 {
+			t.Errorf("page = %s", body)
+		}
+		for _, want := range []string{`"clients":[]`, `"entries":[]`, `"client":""`, `"address":"ha-box:8099"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the page JSON lacks %s: %s", want, body)
+			}
+		}
+	})
+	t.Run("a name is still unknown", func(t *testing.T) {
+		if code, body := uiGet(newH(testAddress), "/api/log?client=saldo"); code != http.StatusBadRequest || body != `{"error":"unknown_client"}`+"\n" {
+			t.Errorf("got %d %s", code, body)
+		}
+	})
+	t.Run("an address that could not be read is an empty string", func(t *testing.T) {
+		if _, body := uiGet(newH(""), "/api/log"); !strings.Contains(body, `"address":""`) {
+			t.Errorf("page = %s", body)
+		}
+	})
+}
+
+// A failed sign-in belongs to no client: the page carries one gateway-wide number
+// next to the address, and no client's snapshot changes by it.
+func TestUIShowsFailedSignInsOnce(t *testing.T) {
+	g, h := pageRig(t)
+	pages := func() map[string]string {
+		m := map[string]string{}
+		for _, c := range g.clients {
+			_, m[c.Name] = uiGet(h, "/api/log?client="+c.Name)
+		}
+		return m
+	}
+	// rest is the page without authFailed, as generic JSON.
+	rest := func(body string) map[string]any {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := m["authFailed"]; !ok {
+			t.Fatalf("no top-level authFailed: %s", body)
+		}
+		delete(m, "authFailed")
+		return m
+	}
+
+	before := pages()
+	for name, body := range before {
+		if got := decodePage(t, 200, body); got.AuthFailed != 0 || strings.Count(body, `"authFailed":0`) != 1 {
+			t.Errorf("%s before: authFailed %d, want 0 (always present): %s", name, got.AuthFailed, body)
+		}
+	}
+	for _, tok := range []string{"", "wrong-token-1", alphaSecret + "x", bravoSecret[:20]} {
+		if code, _ := g.do(http.MethodPost, "/v1/choose", tok, chooseJSON(t, nil)); code != http.StatusUnauthorized {
+			t.Fatalf("token %q: %d", tok, code)
+		}
+	}
+	if code, _ := g.do(http.MethodGet, "/v1/status", "wrong-token-2", ""); code != http.StatusUnauthorized {
+		t.Fatal("status with a wrong token was not refused")
+	}
+
+	after := pages()
+	for name, body := range after {
+		got := decodePage(t, 200, body)
+		if got.AuthFailed != 5 || strings.Count(body, `"authFailed"`) != 1 {
+			t.Errorf("%s: authFailed %d, appearing %d times, want 5 and once: %s", name, got.AuthFailed, strings.Count(body, `"authFailed"`), body)
+		}
+		// Nothing else on the page moved: not an entry, not a figure, not a count.
+		if !reflect.DeepEqual(rest(before[name]), rest(body)) {
+			t.Errorf("%s: a 401 changed the client's page:\nbefore %s\nafter  %s", name, before[name], body)
+		}
+		var generic struct {
+			Entries []map[string]any `json:"entries"`
+			Stats   struct {
+				Counts map[string]int `json:"counts"`
+			} `json:"stats"`
+		}
+		json.Unmarshal([]byte(body), &generic)
+		for _, e := range generic.Entries {
+			for k := range e {
+				if strings.Contains(strings.ToLower(k), "auth") {
+					t.Errorf("%s: an entry carries %q", name, k)
+				}
+			}
+		}
+		for k := range generic.Stats.Counts {
+			if strings.Contains(k, "auth") {
+				t.Errorf("%s: the stats count %q", name, k)
+			}
+		}
+	}
 }
 
 func TestUIServesTheFirstClient(t *testing.T) {
@@ -248,24 +520,10 @@ func TestUIServesTheFirstClient(t *testing.T) {
 		g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"] = "Alpha-tegenpartij" }))
 		g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, func(r *ChooseRequest) { r.Fields["counterparty"] = "Bravo-tegenpartij" }))
 		g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, nil))
-		body := uiDo(NewUIHandler(g.logs, g.l, g.clients), "GET", "/api/log", supervisor, nil).Body.String()
-		var got Snapshot
-		if err := json.Unmarshal([]byte(body), &got); err != nil {
-			t.Fatal(err)
-		}
+		code, body := uiGet(NewUIHandler(g.logs, g.l, g.clients, testAddress), "/api/log")
+		got := decodePage(t, code, body)
 		if len(got.Entries) != 1 || got.Stats.CallsToday != 1 || got.Stats.DailyCap != 4 || strings.Contains(body, "Bravo") {
 			t.Errorf("snapshot = %s", body)
-		}
-	})
-	t.Run("no clients: an empty snapshot", func(t *testing.T) {
-		h := NewUIHandler(NewLogs(LogSize, nil), NewLimiter(filepath.Join(t.TempDir(), "limit.json"), time.Now), nil)
-		rec := uiDo(h, "GET", "/api/log", supervisor, nil)
-		var got Snapshot
-		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Entries) != 0 || got.Stats.Calls != 0 {
-			t.Errorf("got %d %s", rec.Code, rec.Body)
-		}
-		if !strings.Contains(rec.Body.String(), `"entries":[]`) {
-			t.Errorf("entries is not an empty array: %s", rec.Body)
 		}
 	})
 }
@@ -288,8 +546,25 @@ func TestUIScriptNeverBuildsHTML(t *testing.T) {
 			t.Errorf("app.js uses %s: text from the log must only go in through textContent", sink)
 		}
 	}
+	for _, sink := range []string{"innerText", "outerText", "createRange", "new Option(", "setAttribute(", "location", "document.cookie", "localStorage", "XMLHttpRequest", "WebSocket", "import("} {
+		if strings.Contains(js, sink) {
+			t.Errorf("app.js uses %s", sink)
+		}
+	}
 	if !strings.Contains(js, "textContent") {
 		t.Error("app.js does not use textContent")
+	}
+	// Text goes in through textContent and nothing else: the only properties the script
+	// assigns are the text, a class name, the chosen value of the selector and hidden.
+	// (No href, src, on... handler or markup property can be set from data.)
+	for _, m := range regexp.MustCompile(`\.([A-Za-z_]\w*)\s*\+?=[^=>]`).FindAllStringSubmatch(js, -1) {
+		if !slices.Contains([]string{"textContent", "className", "value", "hidden"}, m[1]) {
+			t.Errorf("app.js assigns .%s: only textContent, className, value and hidden may be set", m[1])
+		}
+	}
+	// The selector's options and every line are made with createElement (el) and filled with text.
+	if !strings.Contains(js, "document.createElement(tag)") || !strings.Contains(js, `el("option"`) {
+		t.Error("app.js must build the options of the client selector with createElement and textContent")
 	}
 	// The styles are in app.css, applied by class: the script sets none itself.
 	for _, style := range []string{"adoptedStyleSheets", "CSSStyleSheet", ".style.", "style=", "cssText", "<style"} {
@@ -373,15 +648,30 @@ func TestUIPageShape(t *testing.T) {
 		"10000",                           // refreshes every 10 s
 		"Vernieuwen",
 		"showText",
+		"Vul dit in als host in de client-add-on.", // the address of the gateway, and what to do with it
+		"Mislukte aanmeldingen",                    // the one gateway-wide count of 401s
+		"onbekend",                                 // an address that could not be read
+		"authFailed", "fieldOrder", "address", "clients",
 	} {
 		if !strings.Contains(js, want) && !strings.Contains(html, want) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
-	// Every outcome the add-on records has a Dutch label.
-	for _, outcome := range []string{outAnswered, outNone, outRejected, outDailyLimit, outProviderError, outTimeout, kindAuthFailed, kindBadRequest} {
+	// Every outcome the add-on records per client has a Dutch label.
+	for _, outcome := range []string{outAnswered, outNone, outRejected, outDailyLimit, outProviderError, outTimeout, kindBadRequest} {
 		if !strings.Contains(js, outcome) {
 			t.Errorf("app.js has no label for %q", outcome)
 		}
+	}
+	// A 401 belongs to no client: it is no chip of a client's figures.
+	if strings.Contains(js, "auth_failed") {
+		t.Error("app.js shows auth_failed as a per-client figure")
+	}
+	// The selector is one labelled select in the page; its options come from the script.
+	if strings.Count(html, "<select") != 1 || !strings.Contains(html, `<label for="client">`) || !strings.Contains(html, `<select id="client">`) {
+		t.Error("the page needs one <select id=\"client\"> with a label")
+	}
+	if strings.Contains(html, "<option") {
+		t.Error("the options of the selector are made by the script, not written in the page")
 	}
 }

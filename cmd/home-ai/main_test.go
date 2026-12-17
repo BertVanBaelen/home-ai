@@ -231,3 +231,42 @@ func TestRunStopsBothWhenTheIngressListenerFails(t *testing.T) {
 		t.Error("the API listener is still open")
 	}
 }
+
+func TestOwnAddress(t *testing.T) {
+	for name, tc := range map[string]struct {
+		host func() (string, error)
+		want string
+	}{
+		"the hostname and the API port":      {func() (string, error) { return "ha-box", nil }, "ha-box:8099"},
+		"a hostname that cannot be read":     {func() (string, error) { return "", io.ErrUnexpectedEOF }, ""},
+		"an empty hostname is no hostname":   {func() (string, error) { return "", nil }, ""},
+		"the port is the one the API serves": {func() (string, error) { return "x", nil }, "x" + listenAddr},
+	} {
+		if got := ownAddress(tc.host); got != tc.want {
+			t.Errorf("%s: ownAddress = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The start-up log tells the installer what to enter in a client add-on.
+func TestRunLogsItsOwnAddress(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip("no hostname on this machine")
+	}
+	_, _, _, stop := start(t, `{"provider":"custom","model":"qwen","base_url":"http://127.0.0.1:9/v1",`+clients("")+`}`)
+	logs, err := stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(logs, "clients reach this add-on at") != 1 || !strings.Contains(logs, "address="+host+":8099") {
+		t.Errorf("the log must name the address once:\n%s", logs)
+	}
+	t.Run("also when the add-on is off", func(t *testing.T) {
+		_, _, _, stop := start(t, "")
+		logs, _ := stop()
+		if strings.Count(logs, "clients reach this add-on at") != 1 {
+			t.Errorf("the log must name the address once:\n%s", logs)
+		}
+	})
+}

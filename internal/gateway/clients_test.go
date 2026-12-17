@@ -256,6 +256,79 @@ func TestClientsHaveTheirOwnLogAndCap(t *testing.T) {
 	}
 }
 
+// A 401 belongs to no client: it is counted once for the whole gateway, and no
+// client's log (entries, figures, counts) changes by it, so a stranger without a
+// secret cannot change what any client's page shows.
+func TestAuthFailureBelongsToNoClient(t *testing.T) {
+	g := clientsRig(t, twoClients(5, 5), reply(completion(`{"choice":"2"}`)))
+	g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, nil))
+	g.do(http.MethodPost, "/v1/choose", bravoSecret, chooseJSON(t, nil))
+	g.do(http.MethodPost, "/v1/choose", bravoSecret, "{") // a count of bravo's own
+	snaps := func() map[string]string {
+		m := map[string]string{}
+		for _, c := range g.clients {
+			raw, _ := json.Marshal(g.logs.For(c.Name).Snapshot(1, 5))
+			m[c.Name] = string(raw)
+		}
+		return m
+	}
+	before := snaps()
+	if n := g.logs.AuthFailures(); n != 0 {
+		t.Fatalf("AuthFailures = %d before any 401", n)
+	}
+
+	attempts := []struct{ method, path, token string }{
+		{http.MethodPost, "/v1/choose", ""},
+		{http.MethodPost, "/v1/choose", "wrong-token-0001"},
+		{http.MethodGet, "/v1/status", ""},
+		{http.MethodGet, "/v1/status", alphaSecret[:len(alphaSecret)-1]},
+		{http.MethodPost, "/v1/choose", bravoSecret + "x"},
+		{http.MethodPost, "/v1/choose", testSecret}, // the secret of a client that is not in this rig
+	}
+	for _, a := range attempts {
+		if code, _ := g.do(a.method, a.path, a.token, chooseJSON(t, nil)); code != http.StatusUnauthorized {
+			t.Fatalf("%s %s with %q: %d, want 401", a.method, a.path, a.token, code)
+		}
+	}
+	if n := g.logs.AuthFailures(); n != int64(len(attempts)) {
+		t.Errorf("AuthFailures = %d, want %d", n, len(attempts))
+	}
+	for name, raw := range snaps() {
+		if raw != before[name] {
+			t.Errorf("a 401 changed %s's log:\nbefore %s\nafter  %s", name, before[name], raw)
+		}
+	}
+	// A call that does get in is counted by its client and adds nothing to the gateway-wide number.
+	g.do(http.MethodPost, "/v1/choose", alphaSecret, chooseJSON(t, nil))
+	if n := g.logs.AuthFailures(); n != int64(len(attempts)) {
+		t.Errorf("AuthFailures = %d after an authorised call", n)
+	}
+}
+
+// A 401 takes no lock of any client's log: with every client's log locked, a
+// failed sign-in still gets its answer.
+func TestAuthFailureTakesNoClientLogLock(t *testing.T) {
+	g := clientsRig(t, twoClients(5, 5), reply(completion(`{"choice":"2"}`)))
+	for _, c := range g.clients {
+		l := g.logs.For(c.Name)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+	}
+	done := make(chan int, 1)
+	go func() {
+		code, _ := g.do(http.MethodPost, "/v1/choose", "wrong-token-0001", chooseJSON(t, nil))
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusUnauthorized {
+			t.Errorf("got %d, want 401", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a failed sign-in waits for a client's log lock")
+	}
+}
+
 func TestCountsSurviveARestartPerClient(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "limit.json")
 	now := func() time.Time { return time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC) }

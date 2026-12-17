@@ -190,13 +190,14 @@ func TestLogStatistics(t *testing.T) {
 
 func TestLogCount(t *testing.T) {
 	l := NewLog(LogSize, true)
-	for i := 0; i < 3; i++ {
-		l.Count("auth_failed")
-	}
 	for i := 0; i < 2; i++ {
 		l.Count("bad_request")
 	}
-	// Only the two kinds are counted: a count must not pose as an outcome or add a figure of its own.
+	// Only bad_request is counted: a count must not pose as an outcome or add a figure of its
+	// own, and a failed sign-in (auth_failed) belongs to no client's log (see Logs.CountAuthFailure).
+	for i := 0; i < 3; i++ {
+		l.Count("auth_failed")
+	}
 	l.Count("answered")
 	l.Count("something else")
 
@@ -204,8 +205,8 @@ func TestLogCount(t *testing.T) {
 	if len(s.Entries) != 0 {
 		t.Errorf("a counted kind was listed: %+v", s.Entries)
 	}
-	if s.Stats.Counts["auth_failed"] != 3 || s.Stats.Counts["bad_request"] != 2 || len(s.Stats.Counts) != 2 {
-		t.Errorf("counts = %v, want auth_failed 3 and bad_request 2 only", s.Stats.Counts)
+	if s.Stats.Counts["bad_request"] != 2 || len(s.Stats.Counts) != 1 {
+		t.Errorf("counts = %v, want bad_request 2 only", s.Stats.Counts)
 	}
 	if s.Stats.Calls != 0 {
 		t.Errorf("Calls = %d: a refused request is no call to the provider", s.Stats.Calls)
@@ -256,6 +257,50 @@ func TestLogs(t *testing.T) {
 	}
 	if got := NewLogs(LogSize, nil).Names(); len(got) != 0 {
 		t.Errorf("Names of no specs = %v", got)
+	}
+}
+
+// A failed sign-in is one gateway-wide number owned by Logs, outside every client's log.
+func TestLogsAuthFailures(t *testing.T) {
+	ls := NewLogs(LogSize, []LogSpec{{Name: "alpha", ShowText: true}, {Name: "bravo"}})
+	ls.For("alpha").Record(Entry{Outcome: "answered", Fields: map[string]string{"counterparty": "x"}})
+	snap := func() map[string][]byte {
+		m := map[string][]byte{}
+		for _, n := range ls.Names() {
+			m[n], _ = json.Marshal(ls.For(n).Snapshot(1, 2))
+		}
+		return m
+	}
+	before := snap()
+	if ls.AuthFailures() != 0 {
+		t.Fatalf("AuthFailures = %d at the start", ls.AuthFailures())
+	}
+
+	const workers, each = 8, 500
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				ls.CountAuthFailure()
+			}
+		}()
+	}
+	wg.Wait()
+	if got := ls.AuthFailures(); got != workers*each {
+		t.Errorf("AuthFailures = %d, want %d", got, workers*each)
+	}
+	for name, raw := range snap() {
+		if string(raw) != string(before[name]) {
+			t.Errorf("%s's snapshot changed by failed sign-ins:\nbefore %s\nafter  %s", name, before[name], raw)
+		}
+	}
+
+	var none *Logs
+	none.CountAuthFailure() // no panic: a nil *Logs is "no log"
+	if none.AuthFailures() != 0 {
+		t.Errorf("a nil *Logs counts %d", none.AuthFailures())
 	}
 }
 

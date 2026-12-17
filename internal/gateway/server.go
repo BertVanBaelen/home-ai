@@ -39,7 +39,8 @@ type clientKey struct{}
 // text of a call: the log gets the path, the status code, the client's name and
 // an option count. logs holds each client's request log behind the Ingress page
 // (nil: none): every call that reaches the provider step or is refused with 429
-// goes into the caller's log, a 400 is only counted there.
+// goes into the caller's log, a 400 is only counted there, and a 401 is counted
+// once for the gateway (logs.AuthFailures), in no client's log.
 func NewHandler(clients []Client, p *Provider, l *Limiter, log *slog.Logger, logs *Logs) http.Handler {
 	// A copy, so a later change to the caller's slice cannot change a live handler.
 	h := &handler{clients: append([]Client(nil), clients...), p: p, l: l, log: log, logs: logs}
@@ -69,10 +70,8 @@ func (h *handler) authed(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if !ok || tok == "" || match < 0 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			// The caller is nobody's: every client's page counts the failure, no text is kept.
-			for _, name := range h.logs.Names() {
-				h.logs.For(name).Count(kindAuthFailed)
-			}
+			// The caller is nobody's: one gateway-wide number, in no client's log.
+			h.logs.CountAuthFailure()
 			h.send(w, r, http.StatusUnauthorized, "unauthorized")
 			return
 		}

@@ -617,8 +617,12 @@ func TestRefusedRequestsAreOnlyCounted(t *testing.T) {
 	if len(s.Entries) != 0 {
 		t.Errorf("refused requests were listed: %+v", s.Entries)
 	}
-	if s.Stats.Counts["auth_failed"] != 4 || s.Stats.Counts["bad_request"] != 2 || len(s.Stats.Counts) != 2 {
-		t.Errorf("counts = %v, want auth_failed 4 and bad_request 2", s.Stats.Counts)
+	// A 400 is the client's own; a 401 belongs to no client and is counted once for the gateway.
+	if s.Stats.Counts["bad_request"] != 2 || len(s.Stats.Counts) != 1 {
+		t.Errorf("counts = %v, want bad_request 2 only", s.Stats.Counts)
+	}
+	if n := g.logs.AuthFailures(); n != 4 {
+		t.Errorf("AuthFailures = %d, want 4", n)
 	}
 	if n := g.calls.Load(); n != 0 {
 		t.Errorf("provider calls = %d", n)

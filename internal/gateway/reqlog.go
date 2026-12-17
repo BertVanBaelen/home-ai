@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,11 +22,9 @@ const (
 	outTimeout       = "timeout"        // the provider did not answer in time
 )
 
-// The two kinds of refused request that are counted and never listed.
-const (
-	kindAuthFailed = "auth_failed"
-	kindBadRequest = "bad_request"
-)
+// kindBadRequest is a refused request that is counted in its client's log and never
+// listed. A failed sign-in (401) is no client's: see Logs.CountAuthFailure.
+const kindBadRequest = "bad_request"
 
 // Entry is one call. The text-bearing fields (Fields, AnswerID, AnswerLabel,
 // Options) are empty when the log keeps no text.
@@ -53,7 +52,7 @@ type Stats struct {
 	TokensIn   int            `json:"tokensIn"`
 	TokensOut  int            `json:"tokensOut"`
 	NoUsage    int            `json:"noUsage"` // answers that came without a full usage figure
-	Counts     map[string]int `json:"counts"`  // per outcome, plus auth_failed and bad_request
+	Counts     map[string]int `json:"counts"`  // per outcome, plus bad_request
 }
 
 // Snapshot is what the page shows.
@@ -133,10 +132,10 @@ func (l *Log) Record(e Entry) {
 	}
 }
 
-// Count notes a refused request that is not listed: kind is auth_failed or
-// bad_request, anything else is ignored.
+// Count notes a refused request that is not listed: kind is bad_request,
+// anything else is ignored.
 func (l *Log) Count(kind string) {
-	if l == nil || (kind != kindAuthFailed && kind != kindBadRequest) {
+	if l == nil || kind != kindBadRequest {
 		return
 	}
 	l.mu.Lock()
@@ -180,6 +179,10 @@ type LogSpec struct {
 type Logs struct {
 	names  []string
 	byName map[string]*Log
+
+	// authFailed counts failed sign-ins (401) for the whole gateway: the caller is no
+	// client, so it is in none of the logs above and counting it takes none of their locks.
+	authFailed atomic.Int64
 }
 
 // NewLogs makes one log of size entries for each spec.
@@ -190,6 +193,22 @@ func NewLogs(size int, specs []LogSpec) *Logs {
 		ls.byName[s.Name] = NewLog(size, s.ShowText)
 	}
 	return ls
+}
+
+// CountAuthFailure counts one failed sign-in. It is a number only: no text of the
+// request is kept, and no client's log or figures change by it. A nil *Logs ignores it.
+func (ls *Logs) CountAuthFailure() {
+	if ls != nil {
+		ls.authFailed.Add(1)
+	}
+}
+
+// AuthFailures is the number of failed sign-ins since start, for the page.
+func (ls *Logs) AuthFailures() int64 {
+	if ls == nil {
+		return 0
+	}
+	return ls.authFailed.Load()
 }
 
 // For returns the log of that client, nil (which ignores everything) for an

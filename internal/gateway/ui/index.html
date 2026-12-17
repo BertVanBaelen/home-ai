@@ -11,9 +11,11 @@
 <header class="top">
   <h1>Home AI</h1>
   <div class="actions">
+    <span id="pick" hidden><label for="client">Client</label> <select id="client"></select></span>
     <span id="updated" class="muted"></span>
     <button id="refresh" type="button">Vernieuwen</button>
   </div>
+  <p class="addr">Adres van deze gateway: <strong id="address"></strong><br>Vul dit in als host in de client-add-on.</p>
 </header>
 <main>
   <noscript><p class="notice">Deze pagina heeft JavaScript nodig.</p></noscript>
@@ -23,6 +25,7 @@
   <p class="muted">Maximaal 200, nieuwste bovenaan. Alleen in het geheugen van de add-on: een herstart wist ze.</p>
   <section id="list" aria-label="Laatste vragen"></section>
 </main>
+<footer class="bottom"><p id="authfailed" class="muted"></p></footer>
 <script src="./app.js"></script>
 </body>
 </html>
