@@ -15,9 +15,9 @@ const timeFormat = new Intl.DateTimeFormat("nl-BE", {
 // What each outcome is called, how it looks, and what the answer side of a card says.
 const OUTCOMES = {
   answered: { label: "Antwoord", tone: "ok" },
-  none: { label: "Geen categorie", tone: "none", answer: "Het model koos geen categorie." },
+  none: { label: "Geen optie", tone: "none", answer: "Het model koos geen optie." },
   rejected: { label: "Afgewezen antwoord", tone: "warn",
-    answer: "Het antwoord was geen categorie van de lijst en is genegeerd." },
+    answer: "Het antwoord was geen optie van de lijst en is genegeerd." },
   daily_limit: { label: "Dagelijkse limiet", tone: "warn", answer: "Niet gevraagd: de dagelijkse limiet is bereikt." },
   provider_error: { label: "Fout bij aanbieder", tone: "bad", answer: "De aanbieder gaf geen bruikbaar antwoord." },
   timeout: { label: "Time-out", tone: "bad", answer: "De aanbieder antwoordde niet op tijd." },
@@ -83,7 +83,7 @@ function renderAnswer(e, o) {
   const a = el("div");
   a.append(el("div", "k", "Antwoord"));
   if (e.outcome === "answered") {
-    a.append(el("div", "big", e.answerLabel || DASH), el("div", "muted small", "categorie " + (e.answerId || DASH)));
+    a.append(el("div", "big", e.answerLabel || DASH), el("div", "muted small", "optie " + (e.answerId || DASH)));
   } else {
     a.append(el("div", "text", o.answer || DASH));
   }
@@ -104,7 +104,7 @@ function renderQuestion(e, order) {
   const f = e.fields || {};
   const n = e.options || 0;
   q.append(el("div", "k", "Vraag"), ...order.map((name) => renderField(name, f[name])));
-  q.append(el("div", "muted small", n + (n === 1 ? " categorie" : " categorieën") + " aangeboden"));
+  q.append(el("div", "muted small", n + (n === 1 ? " optie" : " opties") + " aangeboden"));
   return q;
 }
 
@@ -151,6 +151,8 @@ function render(data) {
   const names = data.clients || [];
   renderPicker(names, data.client || "");
   document.getElementById("address").textContent = data.address || "onbekend";
+  // The sentence in the page says what to do with a hostname; without one it points to the documentation.
+  if (!data.address) document.getElementById("addrhint").textContent = "Zie de documentatie, stap 6, voor de hostnaam.";
   document.getElementById("authfailed").textContent =
     "Mislukte aanmeldingen: " + nf.format(Number(data.authFailed) || 0) + " (alle clients samen, sinds de start)";
   document.getElementById("stats").replaceChildren(...(names.length ? renderStats(data.stats) : []));
@@ -169,7 +171,9 @@ async function load() {
   try {
     const r = await fetch("./api/log" + (asked ? "?client=" + encodeURIComponent(asked) : ""), { cache: "no-store" });
     if (!r.ok) {
-      if (r.status === 400) current = ""; // not a client of this add-on (any more): the next refresh shows the first
+      // Not a client of this add-on (any more): the next refresh shows the first. Only for the request that is
+      // still the current one: a late 400 for an earlier choice must not wipe a newer one.
+      if (r.status === 400 && asked === current) current = "";
       throw new Error("status " + r.status);
     }
     const data = await r.json();

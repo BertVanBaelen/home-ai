@@ -52,7 +52,7 @@ The contract lives in this one document, versioned by the path prefix `/v1/`, an
 }
 ```
 
-- `enabled` is false when no provider is chosen; `ready` is true when a call can be made now. The first five fields are the ones Saldo reads today, unchanged. When no provider is chosen, `provider` and `model` are empty strings and `leavesNetwork` is false; the other fields keep their meaning.
+- `enabled` is false when no provider is chosen; `ready` is true when a provider is chosen and the gateway accepts calls; whether this client's cap is used up is in `limit`. The first five fields are the ones Saldo reads today, unchanged. When no provider is chosen, `provider` and `model` are empty strings and `leavesNetwork` is false; the other fields keep their meaning.
 - `leavesNetwork` is true when the provider is not on the local network. A client should show this to its user.
 - `client`, `profile`, `kind` and `limit` describe the caller only. No call returns another client's name, profile, limit or content. `limit.perDay` is the client's cap (1 to 5000, default 300, set by the installer); `limit.usedToday` is what the client has used so far today.
 
@@ -96,6 +96,8 @@ Every error is `{"error": "<code>"}` with these codes and nothing else (never pr
 
 Text longer than the profile's cap is not an error (see 4.2): it is clipped.
 
+A path or method that is not in section 4 gets the HTTP layer's own 404 or 405 (not JSON); a client only calls the routes of section 4.
+
 ## 6. Limits
 
 - The cap counts every call that reaches the provider step, answer or error, per client and per local day. It lives in a small file per gateway (one counter per client name) and survives a restart. Renaming a client starts a fresh count; that is the installer's doing. The installer sets the cap per client: 1 to 5000, default 300.
@@ -133,7 +135,7 @@ The gateway does not mask. It **clips** text to the profile's cap (it does not r
 
 ## 10. What the gateway promises
 
-1. **No content on disk and none in logs.** Log lines hold the path, the status code and counts. Request text exists only in the in-memory request log, per client (the last 200 calls of each), and only for a client whose `show_requests` is on (default off). It is gone at a restart.
+1. **No content on disk and none in logs.** Log lines hold the path, the status code, counts and, for a 500 or 502, a fixed phrase naming the kind of failure (for example `provider returned status 401`), never the provider's own words. Request text exists only in the in-memory request log, per client (the last 200 calls of each), and only for a client whose `show_requests` is on (default off). It is gone at a restart.
 2. **No cross-client flow.** Each call is stateless; nothing derived from one client's content (examples, caches, lists) is used for another. The request log is kept per client. `/v1/status` shows the caller only.
 3. **Fixed answer shapes.** Whatever the provider says outside the offered ids (or, for a later `extract`, outside the profile's schema) is rejected.
 4. **The key and the secrets never leave:** not in a response, an error, a log line, or the Ingress page.

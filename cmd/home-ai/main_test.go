@@ -237,10 +237,9 @@ func TestOwnAddress(t *testing.T) {
 		host func() (string, error)
 		want string
 	}{
-		"the hostname and the API port":      {func() (string, error) { return "ha-box", nil }, "ha-box:8099"},
-		"a hostname that cannot be read":     {func() (string, error) { return "", io.ErrUnexpectedEOF }, ""},
-		"an empty hostname is no hostname":   {func() (string, error) { return "", nil }, ""},
-		"the port is the one the API serves": {func() (string, error) { return "x", nil }, "x" + listenAddr},
+		"the bare hostname, no port":       {func() (string, error) { return "ha-box", nil }, "ha-box"},
+		"a hostname that cannot be read":   {func() (string, error) { return "", io.ErrUnexpectedEOF }, ""},
+		"an empty hostname is no hostname": {func() (string, error) { return "", nil }, ""},
 	} {
 		if got := ownAddress(tc.host); got != tc.want {
 			t.Errorf("%s: ownAddress = %q, want %q", name, got, tc.want)
@@ -248,7 +247,8 @@ func TestOwnAddress(t *testing.T) {
 	}
 }
 
-// The start-up log tells the installer what to enter in a client add-on.
+// The start-up log tells the installer what to enter in a client add-on: the bare
+// hostname (a client adds the port itself) and, apart from it, the fixed port.
 func TestRunLogsItsOwnAddress(t *testing.T) {
 	host, err := os.Hostname()
 	if err != nil {
@@ -259,14 +259,70 @@ func TestRunLogsItsOwnAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(logs, "clients reach this add-on at") != 1 || !strings.Contains(logs, "address="+host+":8099") {
-		t.Errorf("the log must name the address once:\n%s", logs)
+	if strings.Count(logs, "clients reach this add-on at") != 1 || !strings.Contains(logs, "address="+host+" ") || !strings.Contains(logs, "port=8099") ||
+		strings.Contains(logs, host+":8099") {
+		t.Errorf("the log must name the bare hostname and the port apart, once:\n%s", logs)
 	}
 	t.Run("also when the add-on is off", func(t *testing.T) {
 		_, _, _, stop := start(t, "")
-		logs, _ := stop()
-		if strings.Count(logs, "clients reach this add-on at") != 1 {
+		logs, err := stop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(logs, "clients reach this add-on at") != 1 || !strings.Contains(logs, "port=8099") {
 			t.Errorf("the log must name the address once:\n%s", logs)
 		}
 	})
+}
+
+// A stop while a provider call is still running (it may wait 60 s) is a normal stop:
+// the call is cut off after the grace period, one warning says so, and run returns nil.
+func TestRunStopWithACallInFlightIsNormal(t *testing.T) {
+	old := shutdownGrace
+	shutdownGrace = 100 * time.Millisecond
+	t.Cleanup(func() { shutdownGrace = old })
+
+	entered := make(chan struct{})
+	cut := make(chan struct{}) // closed when the gateway has dropped the provider call
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body) // the server notices a dropped connection only once the body is read
+		close(entered)
+		select {
+		case <-r.Context().Done():
+			close(cut)
+		case <-time.After(10 * time.Second): // a guard only: the test fails below
+		}
+	}))
+	defer provider.Close()
+	addr, _, _, stop := start(t, `{"provider":"custom","model":"qwen","api_key":"`+key+`",`+clients("")+`,"base_url":"`+provider.URL+`/v1"}`)
+
+	choose := `{"fields":{"counterparty":"Bakkerij","communication":"","direction":"out"},"options":[{"id":"7","label":"Eten"}]}`
+	go func() { // the caller; it ends with an error when the stop cuts the call
+		req, _ := http.NewRequest("POST", "http://"+addr+"/v1/choose", strings.NewReader(choose))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call never reached the provider")
+	}
+
+	logs, err := stop()
+	if err != nil {
+		t.Errorf("run = %v, want nil: a stop with a call in flight is a normal stop", err)
+	}
+	if strings.Count(logs, "was still running") != 1 || strings.Count(logs, "msg=stopped") != 1 {
+		t.Errorf("the log must warn once and then say stopped:\n%s", logs)
+	}
+	if strings.Contains(logs, key) || strings.Contains(logs, secret) || strings.Contains(logs, "Bakkerij") {
+		t.Errorf("the log holds a key, a secret or call text:\n%s", logs)
+	}
+	select {
+	case <-cut:
+	case <-time.After(5 * time.Second):
+		t.Error("the call to the provider was not cut off by the stop")
+	}
 }

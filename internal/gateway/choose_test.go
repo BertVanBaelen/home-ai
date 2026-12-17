@@ -186,7 +186,7 @@ func TestChooseProviderOutsideTheListStillCountsTheCall(t *testing.T) {
 	}{
 		{"prose", reply(completion(`Dit lijkt boodschappen.`)), 200, `{"choice":null}`},
 		{"a foreign id", reply(pick("99")), 200, `{"choice":null}`},
-		{"an empty choices list", reply(`{"choices":[]}`), 200, `{"choice":null}`},
+		{"an empty choices list", reply(`{"choices":[]}`), 502, `{"error":"provider"}`},
 		{"an empty content", reply(completion(``)), 200, `{"choice":null}`},
 		{"an empty body", reply(``), 502, `{"error":"provider"}`},
 		{"a body over 64 KiB", huge, 502, `{"error":"provider"}`},

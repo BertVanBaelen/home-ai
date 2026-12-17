@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -403,6 +404,99 @@ func TestNothingLeaks(t *testing.T) {
 	}
 }
 
+// A 500 or 502 says in the log what kind of failure it was, so a wrong key and a
+// provider that is down do not look the same. The phrase is the adapter's fixed one (or
+// the status number) and never anything the provider, the caller or the options say.
+func TestChooseLogsTheKindOfFailure(t *testing.T) {
+	const (
+		comm = "Leaktest-mededeling-9917"
+		cpty = "Leaktest Tegenpartij BV"
+	)
+	// The fake provider echoes everything it knows into its answer.
+	echo := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			http.Error(w, "denied for "+r.Header.Get("Authorization")+" "+string(b), status)
+		}
+	}
+	slow := func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	body := chooseJSON(t, func(r *ChooseRequest) { r.Fields["communication"], r.Fields["counterparty"] = comm, cpty })
+
+	cases := []struct {
+		name    string
+		prov    http.HandlerFunc
+		timeout time.Duration // provider client timeout, 0 keeps the default
+		down    bool          // the provider server is shut down before the call
+		code    int
+		phrase  string
+	}{
+		{"a wrong key", echo(http.StatusUnauthorized), 0, false, 502, "provider returned status 401"},
+		{"a server error", echo(http.StatusInternalServerError), 0, false, 502, "provider returned status 500"},
+		{"a login page", reply("<html>login " + comm + "</html>"), 0, false, 502, "provider answer unreadable"},
+		{"no choices", reply(`{"choices":[]}`), 0, false, 502, "provider answer unreadable"},
+		{"an answer over 64 KiB", reply(`{"pad":"` + strings.Repeat("x", 70<<10) + `"}`), 0, false, 502, "provider answer too large"},
+		{"too slow", slow, 50 * time.Millisecond, false, 502, "provider timed out"},
+		{"unreachable", reply(""), 0, true, 502, "provider unreachable"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := newRig(t, 10, c.prov)
+			if c.timeout > 0 {
+				g.p.Client.Timeout = c.timeout
+			}
+			if c.down { // point the provider at a server that is already gone
+				dead := httptest.NewServer(http.NotFoundHandler())
+				g.p.BaseURL = dead.URL
+				dead.Close()
+			}
+			if code, got := g.choose(body); code != c.code || got != `{"error":"provider"}` {
+				t.Fatalf("got %d %s", code, got)
+			}
+			out := g.log.String()
+			if strings.Count(out, "msg=request") != 1 || !strings.Contains(out, "status=502") || !strings.Contains(out, `error="`+c.phrase+`"`) {
+				t.Errorf("the log line must name the failure %q:\n%s", c.phrase, out)
+			}
+			assertNoSecrets(t, g, out, comm, cpty, "denied for")
+		})
+	}
+
+	t.Run("the daily counter cannot be saved", func(t *testing.T) {
+		g := newRig(t, 10, reply(pick("1")))
+		// A counter file in a folder that does not exist cannot be saved.
+		g.withLimiter(NewLimiter(filepath.Join(t.TempDir(), "missing", "limit.json"), time.Now))
+		if code, got := g.choose(body); code != http.StatusInternalServerError || got != `{"error":"internal"}` {
+			t.Fatalf("got %d %s", code, got)
+		}
+		out := g.log.String()
+		// The error names the counter file (limit-<n>.tmp), nothing of the call.
+		if strings.Count(out, "msg=request") != 1 || !strings.Contains(out, "status=500") || !strings.Contains(out, "error=") || !strings.Contains(out, "limit-") {
+			t.Errorf("the log line must name the failure:\n%s", out)
+		}
+		assertNoSecrets(t, g, out, comm, cpty)
+	})
+}
+
+// assertNoSecrets fails when out holds the key, a client secret, the provider's base
+// URL or host, or any of the extra texts.
+func assertNoSecrets(t *testing.T, g *rig, out string, extra ...string) {
+	t.Helper()
+	u, err := url.Parse(g.p.BaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append([]string{testKey, testSecret, g.p.BaseURL, u.Host}, extra...) {
+		if strings.Contains(out, s) {
+			t.Errorf("the log holds %q:\n%s", s, out)
+		}
+	}
+}
+
 func TestChooseRecordsEachOutcome(t *testing.T) {
 	usage := `{"prompt_tokens":70,"completion_tokens":6}`
 	slow := func(w http.ResponseWriter, r *http.Request) {
@@ -429,6 +523,7 @@ func TestChooseRecordsEachOutcome(t *testing.T) {
 		{"provider status 500", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", 500) }, 0, 502, "provider_error", "", "", false},
 		{"provider status 401", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "bad key", 401) }, 0, 502, "provider_error", "", "", false},
 		{"provider sends no chat", reply("<html>login</html>"), 0, 502, "provider_error", "", "", false},
+		{"provider sends no choices", reply(`{"choices":[]}`), 0, 502, "provider_error", "", "", false},
 		{"provider too slow", slow, 50 * time.Millisecond, 502, "timeout", "", "", false},
 	}
 	for _, c := range cases {

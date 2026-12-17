@@ -5,8 +5,8 @@ Home AI is a shared AI add-on for Home Assistant. Other add-ons (its **clients**
 It is **off until you choose a provider**, and it answers nobody until you add a client. A fresh install sends nothing anywhere.
 
 ## Who is responsible for what
-- **You, the installer,** own the provider choice, the key, the model, the list of clients and the data your clients send. You accept the provider's terms. Each client add-on tells you what it sends; "What leaves your network" below is the checklist.
-- **This add-on** owns what its code does: it keeps the clients apart (own secret, own limit, own request log), sends the provider only the fields of the client's profile, checks every answer and never logs a key, a secret or the text of a call. "What the add-on promises" below lists it; the full text is in the [contract](https://github.com/BertVanBaelen/home-ai/blob/main/docs/contract-v1.md).
+- **You, the installer,** own the provider choice, the key, the model, the list of clients, the `context` text you add to a client and the data your clients send. You accept the provider's terms. Each client add-on tells you what it sends; "What leaves your network" below is the checklist.
+- **This add-on** owns what its code does: it keeps the clients apart (own secret, own limit, own request log), sends the provider only the fields of the client's profile and the options the client offers, together with the profile's fixed instruction and the `context` text you set for that client, checks every answer and never logs a key, a secret or the text of a call. "What the add-on promises" below lists it; the full text is in the [contract](https://github.com/BertVanBaelen/home-ai/blob/main/docs/contract-v1.md).
 
 ## Installation
 1. Install the client add-on first (for Saldo: Saldo 1.4 or newer).
@@ -16,25 +16,25 @@ It is **off until you choose a provider**, and it answers nobody until you add a
    ```yaml
    clients:
      - name: saldo
-       secret: change-me-to-a-long-random-string
+       secret: <random text>
        profile: saldo-categorise
    ```
 
-   Replace the secret with your own random text.
+   Replace `<random text>` with your own random text of at least 16 characters, a different one for every client. Home Assistant is expected to refuse a shorter secret when you save the options.
 4. Enter the **same secret** in the client add-on's own options (for Saldo, `ai_secret`). The two must be equal: without that this add-on refuses every question of that client.
-5. Start Home AI. Home Assistant applies the options only when an add-on starts, so **restart it after every change**. The **Log** tab shows `home-ai starting` with the provider and model (never the key) and one `client` line for each entry. If an option is wrong, for example a missing `api_key`, a secret that is too short or two clients with the same name, the add-on stops and the log says which option (`clients[1].secret`, never its value).
-6. Tell the client where this add-on is. The add-on shows its own address, `<hostname>:8099`, in two places: in the header of its request page (**Home AI** in the sidebar, after "Adres van deze gateway") and in the start-up log line `clients reach this add-on at`. Copy it into the client add-on's host option (for Saldo, `ai_host`). Saldo adds the port itself, so give it the hostname without `:8099`; another client may ask for the whole address, so follow its documentation.
+5. Start Home AI. Home Assistant applies the options only when an add-on starts, so **restart it after every change**. The **Log** tab shows `home-ai starting` with the provider and model (never the key) and one `client` line for each entry. If an option is wrong, for example a missing `api_key`, a client name with a space in it or two clients with the same name, the add-on stops and the log says which option (`clients[1].name`, never its value). A secret shorter than 16 characters is expected to be refused by Home Assistant itself when you save the options; the add-on checks it again at start as a second line of defence.
+6. Tell the client where this add-on is. The add-on shows its own hostname in two places: in the header of its request page (**Home AI** in the sidebar, after "Adres van deze gateway") and in the start-up log line `clients reach this add-on at`, which also gives `port=8099`. Copy the hostname into the client add-on's host option (for Saldo, `ai_host`). The port is always 8099 and is not part of the hostname: Saldo adds it itself, so give it the hostname only. If another client asks for host and port in one option, follow its documentation and use port 8099.
 
-   Home Assistant derives the hostname as `<repository-id>-home-ai`. The repository id is 8 hexadecimal characters taken from a hash of the repository URL, so it differs for every repository URL and you cannot work it out by hand: copy it from the page or the log. A copy installed from the local add-ons folder is `local-home-ai`. The address is what the container reports for itself; that this equals the name other add-ons resolve is checked on a real server, not guaranteed here.
+   Home Assistant derives the hostname as `<repository-id>-home-ai`. The repository id is 8 hexadecimal characters taken from a hash of the repository URL, so it differs for every repository URL and you cannot work it out by hand: copy it from the page or the log. A copy installed from the local add-ons folder is `local-home-ai`. The hostname shown is what the container reports for itself; that this equals the name other add-ons resolve is checked on a real server, not guaranteed here.
 7. Restart the client and check it. In Saldo, open Meer: the line "Categoriesuggesties" names your provider.
 
 No port is published: only add-ons on Home Assistant's internal network reach Home AI. The request page (below) goes through Home Assistant's own Ingress, not through a published port.
 
 ## What leaves your network
 Go through it before you choose a provider, and again when you change provider, model, client or address. This is your decision: you pick the provider and you accept its terms.
-1. **What is sent, for every question.** Only what the client's profile defines (see "Profiles" for the data sheet of each) and the options the client offers to choose from. Nothing else of the call, nothing of the other clients.
+1. **What is sent, for every question.** What the client's profile defines (see "Profiles" for the data sheet of each), the options the client offers to choose from, the profile's fixed instruction text and the `context` text you set for that client. Nothing else of the call, nothing of the other clients.
 2. **What is masked.** Home AI does **not** mask: it cuts each text to the profile's length and sends the rest as it got it. Masking is the client's job, and the client documents it (for Saldo, see the data sheet below). A client that does not mask sends its text as it is.
-3. **What is never sent.** Anything outside the profile's fields: no keys, no passwords, no other rows of the client's data. A client's secret never goes to the provider, and no client sees another client's text.
+3. **What is never sent.** Anything outside the list in point 1: no keys, no passwords, no other rows of the client's data. A client's secret never goes to the provider, and no client sees another client's text.
 4. **Names of people cannot be masked.** Free text can hold a name or an address, and it leaves your network as written. Tell the people whose data is involved.
 5. **Read the provider's terms and retention.** Who may keep or read what you send, for how long, and whether it trains models. For **Gemini**, use a project **with billing**: the terms of the free tier differ, so check them before you put real data through it.
 6. **A server on your own network sends nothing out.** With `custom` and a `base_url` on your network, the text stays there. The status a client can read says whether the provider is outside your network, and a good client shows it.
@@ -61,16 +61,16 @@ Each entry of `clients` is one add-on that may call Home AI.
 
 | Field | Meaning |
 |---|---|
-| `name` | Required. 1 to 40 characters from `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`; unique, capitals and small letters count as the same. It shows on the request page and in the log. Renaming a client starts a fresh count of its daily limit. |
+| `name` | Required. 1 to 40 characters from `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`; unique, capitals and small letters count as the same. It shows on the request page and in the log. Home Assistant checks only its length (1 to 40); the add-on checks the characters at start. Renaming a client starts a fresh count of its daily limit. |
 | `secret` | Required. At least 16 characters, unique across the clients: a long random text, a different one for each client. It must equal the client's own option (for Saldo, `ai_secret`). It is the only thing between the other add-ons on your network and your provider key. Never written to the log. |
 | `profile` | Required. What the client asks, one of the profiles below. You pick it here; the client cannot ask for another and cannot send instruction text. |
 | `daily_limit` | Optional. The most questions this client may send to the provider per day, from 1 to 5000 (default 300). Every call that reaches the provider counts, answer or error. The count is kept per client in `/data/limit.json`, so a restart does not give a fresh day. |
 | `show_requests` | Optional, off by default. On: the request page also shows the text of this client's calls (see "The request page"). |
 | `context` | Optional, at most 500 characters. Your own words, added to the instruction for this client, for example what the options are about. They go to the provider with every question, so put no secret in it. |
 
-Home Assistant does not check that names or secrets are unique. Home AI does, at start, and stops with an error that names the entry (`clients[1].name`), never the value.
+Home Assistant does not check that names or secrets are unique, nor the characters of a name (it checks only the length of 1 to 40). Home AI does, at start, and stops with an error that names the entry (`clients[1].name`), never the value.
 
-The **Configuration** tab may show `clients` as rows with add and remove buttons or as a YAML editor. Which one depends on your Home Assistant version and has not been checked on all of them; both save the same list.
+The **Configuration** tab may show `clients` as rows with add and remove buttons or as a YAML editor. Which one depends on your Home Assistant version and has not been verified; both save the same list.
 
 ## Profiles
 A profile is a built-in bundle for one application: the fields a call carries, their length caps and the fixed instruction sent to the provider. A new application means a new profile in a new release of this add-on. That is deliberate: it keeps the add-on from being an open relay to your paid key.
@@ -94,7 +94,7 @@ The full text is section 9 of the [contract](https://github.com/BertVanBaelen/ho
 
 ## What the add-on promises
 The full text is section 10 of the [contract](https://github.com/BertVanBaelen/home-ai/blob/main/docs/contract-v1.md). In short:
-1. **No text of a call on disk or in the log.** The log holds paths, status codes and counts. Call text exists only in memory, on the request page, for a client whose `show_requests` is on.
+1. **No text of a call on disk or in the log.** The log holds paths, status codes, counts and, for a failure, its kind. Call text exists only in memory, on the request page, for a client whose `show_requests` is on.
 2. **No flow between clients.** Each call stands alone; nothing from one client's calls is used for another, and the status a client reads is about itself only.
 3. **Fixed answer shapes.** An answer that is not one of the offered ids counts as "no answer".
 4. **The key and the secrets never leave:** not in a response, an error, the log or the page.
@@ -102,11 +102,11 @@ The full text is section 10 of the [contract](https://github.com/BertVanBaelen/h
 
 ## What it keeps and logs
 - **On disk:** only the daily counters (`/data/limit.json`, one per client name): no database, no questions, no answers.
-- **In the log** (the **Log** tab): the start lines (provider and model, each client's name, profile and limit, and the address), then one line per request with the path, the status, the client's name once it is known and counts; never the key, a secret or any text of a call.
+- **In the log** (the **Log** tab): the start lines (provider and model, each client's name, profile and limit, and the hostname), then one line per request with the path, the status, the client's name once it is known and counts, and for a 500 or 502 the kind of failure (see "When something is wrong"); never the key, a secret or any text of a call.
 - **In memory:** the last 200 calls of each client for the request page, and the figures since the add-on started. Their text is kept only for a client whose `show_requests` is on.
 
 ## The request page
-**Home AI** in the Home Assistant sidebar shows what the add-on did. At the top is the add-on's own address and, when there are several clients, a selector. For the selected client it shows each of its last 200 calls, newest first: the time, the outcome (answer, no category, rejected answer, daily limit reached, provider error, time-out), the model, the tokens in and out when the provider reports them and how long the provider took. Above the list are the figures since the add-on started: questions today against the client's limit, the average and the slowest duration, the tokens, and how often each outcome happened. At the bottom is one gateway-wide count of failed sign-ins, because a wrong or missing secret belongs to no client. The page refreshes itself every 10 seconds while it is open. The page itself is in Dutch.
+**Home AI** in the Home Assistant sidebar shows what the add-on did. At the top is the add-on's own hostname (the port is always 8099) and a selector of the clients. For the selected client it shows each of its last 200 calls, newest first: the time, the outcome (answer, no option, rejected answer, daily limit reached, provider error, time-out), the model, the tokens in and out when the provider reports them and how long the provider took. Above the list are the figures since the add-on started: questions today against the client's limit, the average and the slowest duration, the tokens, and how often each outcome happened. At the bottom is one gateway-wide count of failed sign-ins, because a wrong or missing secret belongs to no client. The page refreshes itself every 10 seconds while it is open. The page itself is in Dutch.
 
 - **`show_requests` off (default):** a client's cards show no text.
 - **`show_requests` on for a client:** its cards also show the fields exactly as the client sent them (so already masked and cut to the profile's length), how many options were offered and the one the model picked.
@@ -115,12 +115,12 @@ The full text is section 10 of the [contract](https://github.com/BertVanBaelen/h
 - **Names of people in free text can appear on it.** With `show_requests` on, a person's name in a client's text shows up on this page. Switch it on to look into a problem, and off again afterwards.
 
 ## When something is wrong
-- **Add-on stops right after start:** read the **Log** tab, it names the option (`api_key`, `model`, `base_url`, or an entry such as `clients[0].secret`).
+- **Add-on stops right after start:** read the **Log** tab, it names the option (`api_key`, `model`, `base_url`, or an entry such as `clients[0].name`). A secret shorter than 16 characters should already be refused by Home Assistant when you save the options.
 - **401:** the secret in the client is not the `secret` of its entry in `clients`, or the entry is missing. Make them equal and restart both add-ons. The page counts failed sign-ins at the bottom.
 - **429:** that client's `daily_limit` is used up. It starts again tomorrow, or raise the limit and restart this add-on. Other clients are not affected.
-- **502:** the provider did not answer or refused (a wrong key or model, a billing problem, a server that is down). The log says only that the provider failed, never why in the provider's words.
+- **502:** the provider did not answer or refused (a wrong key or model, a billing problem, a server that is down). The log names the kind of failure (for example `provider returned status 401`), never the provider's own words.
 - **503:** no `provider` is chosen. Set one and restart the add-on.
-- **Nothing at all (the client says unreachable and this add-on's log shows no request):** the client does not find this add-on. Check that Home AI is started and that the host in the client's option equals the address on the request page and in the `clients reach this add-on at` log line, character for character. If the page shows "onbekend" instead of an address, the add-on could not read its own hostname: use the pattern in "Installation", step 6.
+- **Nothing at all (the client says unreachable and this add-on's log shows no request):** the client does not find this add-on. Check that Home AI is started and that the host option of the client equals the hostname on the request page and in the `clients reach this add-on at` log line, character for character and without a port (the port is always 8099). If the page shows "onbekend" instead of a hostname, the add-on could not read its own hostname: use the pattern in "Installation", step 6.
 - **The request page is empty or does not open:** it fills as questions come in (a restart empties it), and only administrators see **Home AI** in the sidebar. Open it from the sidebar, not through another address: it answers nothing but Home Assistant's own proxy.
 
 ## Limits

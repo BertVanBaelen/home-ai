@@ -40,8 +40,10 @@ options:
 
 # api_key and each client's secret are passwords: the add-on never writes them
 # to the log. The secret has at least 16 characters (password(16,): no upper
-# bound); the add-on checks it again at start, and also that names and secrets
-# are unique, which Home Assistant does not check. Options are applied when the
+# bound); the add-on checks it again at start. A name has 1 to 40 characters
+# (str(1,40)): Home Assistant checks only that length, the add-on checks its
+# characters (A-Z a-z 0-9 _ . -) at start, and also that names and secrets are
+# unique, which Home Assistant does not check. Options are applied when the
 # add-on starts: restart it after a change.
 schema:
   provider: list(gemini|openai|custom)?

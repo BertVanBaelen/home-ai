@@ -75,8 +75,9 @@ func (l *Limiter) Today(client string, max int) (used, cap int) {
 	return l.state.Counts[client], max
 }
 
-// save writes through a temp file and a rename so a crash leaves the old count
-// or the new one, never half a file. CreateTemp makes the file 0600.
+// save writes through a temp file, a sync and a rename so a crash or a power cut
+// leaves the old count or the new one, never half a file or an empty one.
+// CreateTemp makes the file 0600.
 func (l *Limiter) save(s limitState) error {
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -87,6 +88,9 @@ func (l *Limiter) save(s limitState) error {
 		return err
 	}
 	_, werr := tmp.Write(raw)
+	if werr == nil {
+		werr = tmp.Sync() // without it a power cut can leave an empty file after the rename: read as zero, a fresh budget
+	}
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
 	}

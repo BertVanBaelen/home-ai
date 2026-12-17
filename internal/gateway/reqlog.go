@@ -31,7 +31,7 @@ const kindBadRequest = "bad_request"
 type Entry struct {
 	At        time.Time `json:"at"`
 	Outcome   string    `json:"outcome"`
-	Model     string    `json:"model"` // provider/model, as Saldo stores it
+	Model     string    `json:"model"` // provider/model
 	TokensIn  *int      `json:"tokensIn,omitempty"`
 	TokensOut *int      `json:"tokensOut,omitempty"`
 	Millis    int64     `json:"millis"` // the provider call only, 0 when it was not made

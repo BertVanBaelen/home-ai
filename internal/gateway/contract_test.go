@@ -311,7 +311,11 @@ func TestContractGolden(t *testing.T) {
 		secret = "golden-secret-0123456789"
 		perDay = 300
 	)
-	for _, c := range loadCases(t) {
+	cases := loadCases(t)
+	if len(cases) == 0 { // an empty glob (a moved folder) must not pass as "all cases replayed"
+		t.Fatal("no golden files")
+	}
+	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			var p *Provider
 			if c.State == nil || !c.State.Off {
@@ -341,7 +345,10 @@ func TestContractGolden(t *testing.T) {
 			limitPath := filepath.Join(t.TempDir(), "limit.json")
 			if c.State != nil && c.State.LimitUsed > 0 {
 				raw, err := json.Marshal(limitState{Date: now().Format("2006-01-02"), Counts: map[string]int{name: c.State.LimitUsed}})
-				if err != nil || os.WriteFile(limitPath, raw, 0o600) != nil {
+				if err != nil {
+					t.Fatalf("seeding state.limitUsed: %v", err)
+				}
+				if err := os.WriteFile(limitPath, raw, 0o600); err != nil {
 					t.Fatalf("seeding state.limitUsed: %v", err)
 				}
 			}

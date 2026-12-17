@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -320,8 +321,6 @@ func TestChooseAnswers(t *testing.T) {
 		{"prose that holds an id", completion(`The answer is {"choice":"2"}`), "", true},
 		{"empty content", completion(``), "", true},
 		{"null content", `{"choices":[{"message":{"content":null,"refusal":"no"}}]}`, "", true},
-		{"no choices", `{"choices":[]}`, "", true},
-		{"no choices field", `{}`, "", true},
 		{"only the first choice counts", `{"choices":[{"message":{"content":"{\"choice\":\"99\"}"}},{"message":{"content":"{\"choice\":\"2\"}"}}]}`, "", true},
 		{"extra fields", `{"id":"x","usage":{"total_tokens":9},"choices":[{"index":0,"finish_reason":"stop",` +
 			`"message":{"role":"assistant","content":"{\"choice\":\"3\",\"why\":\"fuel\"}",` +
@@ -336,6 +335,26 @@ func TestChooseAnswers(t *testing.T) {
 			}
 		})
 	}
+
+	// A 200 without any choice is the provider's glitch, not "no answer": an error, so the
+	// client stores nothing and asks again later. The call is used either way.
+	t.Run("no choice at all is an error", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"an empty list":     `{"choices":[]}`,
+			"a null list":       `{"choices":null}`,
+			"no choices field":  `{}`,
+			"usage and no list": `{"usage":{"prompt_tokens":70,"completion_tokens":0},"choices":[]}`,
+		} {
+			p := testProvider(t, reply(body))
+			choice, rejected, u, err := p.Choose(context.Background(), testProfile(t), "", testRequest())
+			if !errors.Is(err, errUnreadable) || choice != "" || rejected {
+				t.Errorf("%s: Choose = %q, rejected %v, %v; want errUnreadable", name, choice, rejected, err)
+			}
+			if name == "usage and no list" && (u.In == nil || *u.In != 70) {
+				t.Errorf("%s: the tokens the provider reported are lost: %+v", name, u)
+			}
+		}
+	})
 
 	t.Run("the answer is one of the offered ids whatever the options look like", func(t *testing.T) {
 		r := testRequest()

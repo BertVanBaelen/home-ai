@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # Home AI add-on image for amd64 and arm64. Build it from the repository root:
 #   docker build -f home-ai/Dockerfile .
-# The Go gateway is cross-compiled on the build machine, so no emulation is needed.
+# The Go gateway is cross-compiled on the build machine: the Go build needs no emulation;
+# only the final stage's `apk add` runs emulated for arm64.
 # The base images are pinned by digest (the multi-arch index);
 # Dependabot's docker ecosystem keeps them current.
 

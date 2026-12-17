@@ -26,11 +26,11 @@ var appJS []byte
 //go:embed ui/app.css
 var appCSS []byte
 
-// pageData is what GET /api/log returns: the gateway's own address, the one figure
+// pageData is what GET /api/log returns: the gateway's own hostname, the one figure
 // that belongs to no client, the clients to choose from, and the snapshot of the
 // chosen client only.
 type pageData struct {
-	Address    string   `json:"address"`    // where the clients reach the gateway, "" when it is not known
+	Address    string   `json:"address"`    // the gateway's hostname (the port is always 8099), "" when it is not known
 	AuthFailed int64    `json:"authFailed"` // failed sign-ins of the whole gateway: a number, never a header or token
 	Clients    []string `json:"clients"`    // the names, in the order of the options
 	Client     string   `json:"client"`     // the chosen one, "" when there are no clients
@@ -47,8 +47,9 @@ type pageData struct {
 // GET /api/log?client=<name> shows that client; with no client parameter it shows
 // the first. A name that is not a client, an empty or repeated parameter or a
 // query that does not parse is 400 {"error":"unknown_client"}, always the same
-// body: the value is never echoed. address is the gateway's own address as the
-// clients are to enter it ("" when it is not known). l must be set.
+// body: the value is never echoed. address is the gateway's own hostname as a
+// client is to enter it, without the port, which is fixed at 8099 ("" when it is
+// not known). l must be set.
 func NewUIHandler(logs *Logs, l *Limiter, clients []Client, address string) http.Handler {
 	// A copy, so a later change to the caller's slice cannot change a live handler.
 	clients = append([]Client(nil), clients...)

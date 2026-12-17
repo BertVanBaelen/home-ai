@@ -80,8 +80,9 @@ func count(raw json.RawMessage) *int {
 // is not exactly one of the offered ids (or "none") counts as no answer: the
 // constrained output only helps accuracy, this check is the safety net. rejected
 // tells such a refused answer (prose, a foreign id, an empty body) from the
-// provider's own "none". The usage comes with every answer the provider gave,
-// and is empty on an error. The caller has validated r against the profile.
+// provider's own "none". The usage comes with every answer the provider gave
+// (also one without choices, which is an error), and is empty on any other
+// error. The caller has validated r against the profile.
 func (p Provider) Choose(ctx context.Context, pr Profile, clientContext string, r ChooseRequest) (choice string, rejected bool, u Usage, err error) {
 	if len(r.Options) == 0 {
 		return "", false, Usage{}, nil
@@ -167,8 +168,9 @@ func (p Provider) Choose(ctx context.Context, pr Profile, clientContext string, 
 		} `json:"choices"`
 		Usage json.RawMessage `json:"usage"`
 	}
-	// A body that is not a chat completion at all (a login page, a wrong URL)
-	// is an error, so it is retried later instead of stored as "no answer".
+	// A body that is not a chat completion at all (a login page, a wrong URL), or one
+	// without any choice, is an error, so it is retried later instead of stored as
+	// "no answer". Prose or cut-off content inside a choice is a refused answer below.
 	if json.Unmarshal(raw, &out) != nil {
 		return "", false, Usage{}, errUnreadable
 	}
@@ -177,10 +179,13 @@ func (p Provider) Choose(ctx context.Context, pr Profile, clientContext string, 
 	json.Unmarshal(out.Usage, &tokens)
 	u = Usage{In: count(tokens["prompt_tokens"]), Out: count(tokens["completion_tokens"])}
 
+	if len(out.Choices) == 0 {
+		return "", false, u, errUnreadable
+	}
 	var ans struct {
 		Choice string `json:"choice"`
 	}
-	if len(out.Choices) == 0 || json.Unmarshal([]byte(out.Choices[0].Message.Content), &ans) != nil {
+	if json.Unmarshal([]byte(out.Choices[0].Message.Content), &ans) != nil {
 		return "", true, u, nil
 	}
 	if ans.Choice == "none" {

@@ -17,7 +17,7 @@ import (
 const (
 	supervisor  = "172.30.32.2:48123" // a request as the Supervisor's Ingress proxy makes it
 	wantCSP     = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'"
-	testAddress = "ha-box:8099" // the gateway's own address as the page is given it
+	testAddress = "ha-box" // the gateway's own hostname as the page is given it (the port is fixed at 8099)
 )
 
 // uiRig is the page handler for one client "saldo" whose log holds one call with
@@ -425,7 +425,7 @@ func TestUIWithoutClients(t *testing.T) {
 		if got.Address != testAddress || got.Client != "" || len(got.Clients) != 0 || len(got.Entries) != 0 || got.Stats.Calls != 0 || got.AuthFailed != 0 {
 			t.Errorf("page = %s", body)
 		}
-		for _, want := range []string{`"clients":[]`, `"entries":[]`, `"client":""`, `"address":"ha-box:8099"`} {
+		for _, want := range []string{`"clients":[]`, `"entries":[]`, `"client":""`, `"address":"ha-box"`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the page JSON lacks %s: %s", want, body)
 			}
@@ -498,7 +498,9 @@ func TestUIShowsFailedSignInsOnce(t *testing.T) {
 				Counts map[string]int `json:"counts"`
 			} `json:"stats"`
 		}
-		json.Unmarshal([]byte(body), &generic)
+		if err := json.Unmarshal([]byte(body), &generic); err != nil {
+			t.Fatalf("%s: not JSON: %v\n%s", name, err, body)
+		}
 		for _, e := range generic.Entries {
 			for k := range e {
 				if strings.Contains(strings.ToLower(k), "auth") {
@@ -648,9 +650,11 @@ func TestUIPageShape(t *testing.T) {
 		"10000",                           // refreshes every 10 s
 		"Vernieuwen",
 		"showText",
-		"Vul dit in als host in de client-add-on.", // the address of the gateway, and what to do with it
-		"Mislukte aanmeldingen",                    // the one gateway-wide count of 401s
-		"onbekend",                                 // an address that could not be read
+		"Vul dit in als host in de client-add-on.",       // the hostname of the gateway, and what to do with it
+		"poort 8099 staat vast",                          // the port is not part of what is entered
+		"Zie de documentatie, stap 6, voor de hostnaam.", // the sentence when the hostname could not be read
+		"Mislukte aanmeldingen",                          // the one gateway-wide count of 401s
+		"onbekend",                                       // a hostname that could not be read
 		"authFailed", "fieldOrder", "address", "clients",
 	} {
 		if !strings.Contains(js, want) && !strings.Contains(html, want) {
@@ -666,6 +670,23 @@ func TestUIPageShape(t *testing.T) {
 	// A 401 belongs to no client: it is no chip of a client's figures.
 	if strings.Contains(js, "auth_failed") {
 		t.Error("app.js shows auth_failed as a per-client figure")
+	}
+	// The page is generic: what a client picks from is an option, never a category (that is Saldo's word).
+	for name, src := range map[string]string{"index.html": html, "app.js": js} {
+		if strings.Contains(strings.ToLower(src), "categor") {
+			t.Errorf("%s says category: the page must say optie/opties", name)
+		}
+	}
+	if !strings.Contains(js, "Het model koos geen optie.") || !strings.Contains(js, `" opties"`) {
+		t.Error("app.js must call what was offered options")
+	}
+	// The sentence under the hostname is replaced when the hostname is unknown.
+	if !strings.Contains(html, `id="addrhint"`) || !strings.Contains(js, `getElementById("addrhint")`) {
+		t.Error(`the sentence under the hostname needs id="addrhint" and a script that sets it when the hostname is empty`)
+	}
+	// A late 400 for an earlier request must not wipe a client chosen since: the reset is only for the current request.
+	if !strings.Contains(js, "r.status === 400 && asked === current") || strings.Contains(js, "if (r.status === 400) current") {
+		t.Error("app.js must reset the chosen client on a 400 only when the request is still the current one")
 	}
 	// The selector is one labelled select in the page; its options come from the script.
 	if strings.Count(html, "<select") != 1 || !strings.Contains(html, `<label for="client">`) || !strings.Contains(html, `<select id="client">`) {

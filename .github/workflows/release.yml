@@ -11,6 +11,7 @@ name: Release
 # image only (ghcr.io/<owner>/home-ai:<version>, no :latest, no git tag, no
 # GitHub release), so a development version can be installed from Home Assistant.
 # A version that does not end in -dev ignores allow_dev.
+# A manual run does not run CI: dispatch only a commit CI passed on.
 on:
   workflow_call:
   workflow_dispatch:
@@ -31,6 +32,7 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       packages: write

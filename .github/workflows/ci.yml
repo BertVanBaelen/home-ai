@@ -73,11 +73,21 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
 
+  # The one check that branch protection requires on main, so jobs can be added or renamed freely.
+  ci-ok:
+    if: always()
+    needs: [go, secrets, image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+
   # Publishes the version in home-ai/config.yaml once the jobs above passed on a push to main.
   # A version that is -dev or already tagged is skipped inside release.yml.
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [go, image, secrets]
+    needs: [ci-ok]
     permissions:
       contents: write
       packages: write

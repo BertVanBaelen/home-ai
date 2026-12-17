@@ -1,5 +1,5 @@
 // Command home-ai is the Home AI gateway: a small Home Assistant add-on that
-// asks one AI provider for a category suggestion on behalf of its clients.
+// asks one AI provider to pick one option from a list on behalf of its clients.
 //
 // Usage:
 //
@@ -27,11 +27,16 @@ import (
 var version = "0.1.0-dev"
 
 const (
-	listenAddr  = ":8099"              // the API the clients call, each behind its own secret
+	listenPort  = "8099"               // fixed: the page and the log say so, a client adds it to the hostname itself
+	listenAddr  = ":" + listenPort     // the API the clients call, each behind its own secret
 	ingressAddr = ":8100"              // the request page, for Home Assistant Ingress only (ingress_port in config.yaml)
 	optionsFile = "/data/options.json" // written by Home Assistant
 	limitFile   = "/data/limit.json"   // the daily counter of each client
 )
+
+// shutdownGrace is how long a stop waits for requests that are still running. A choose call can wait
+// up to 60 s for the provider, so a stop in the middle of one is cut off after this; a test shortens it.
+var shutdownGrace = 10 * time.Second
 
 func main() {
 	cmd := "serve"
@@ -109,7 +114,7 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 	if address == "" {
 		log.Warn("clients reach this add-on at an address that is not known: the hostname cannot be read")
 	} else {
-		log.Info("clients reach this add-on at", "address", address)
+		log.Info("clients reach this add-on at", "address", address, "port", listenPort)
 	}
 
 	limiter := gateway.NewLimiter(limitPath, time.Now)
@@ -134,10 +139,17 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 		pending--
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	for _, s := range servers {
-		if err := s.srv.Shutdown(shutdownCtx); err != nil && first == nil {
+		err := s.srv.Shutdown(shutdownCtx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			// A call to the provider (up to 60 s) outlived the grace period: a normal stop, the call is cut off.
+			log.Warn("a request was still running when the add-on stopped and was cut off")
+			s.srv.Close()
+			err = nil
+		}
+		if err != nil && first == nil {
 			first = err
 		}
 	}
@@ -153,15 +165,16 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 }
 
 // ownAddress is where the clients reach this add-on: the hostname the container
-// reports for itself and the API port. It is "" when the hostname cannot be read.
+// reports for itself, without the port (a client adds the fixed API port itself).
+// It is "" when the hostname cannot be read.
 // UNVERIFIED: that the hostname equals the name other add-ons resolve on the real
 // server; the owner checks it there.
 func ownAddress(hostname func() (string, error)) string {
 	h, err := hostname()
-	if err != nil || h == "" {
+	if err != nil {
 		return ""
 	}
-	return h + listenAddr
+	return h
 }
 
 func newServer(h http.Handler, writeTimeout time.Duration, log *slog.Logger) *http.Server {

@@ -304,3 +304,30 @@ func TestDocsNameEveryOptionAndProfileField(t *testing.T) {
 		}
 	}
 }
+
+// A secret copied unedited from a sample in DOCS.md must never be a working secret:
+// whatever the documentation shows as a secret has to be refused by the gateway's own
+// check (and by Home Assistant's password(16,)), or a pasted sample becomes a public secret.
+func TestDocsSampleSecretIsRefused(t *testing.T) {
+	raw, err := os.ReadFile(addonDir + "DOCS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		val, ok := strings.CutPrefix(strings.TrimSpace(line), "secret: ")
+		if !ok {
+			continue
+		}
+		found++
+		val, _, _ = strings.Cut(val, " #") // a YAML comment
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		c := Client{Name: "saldo", Secret: val, Profile: "saldo-categorise", DailyLimit: defaultDailyLimit}
+		if validateClients([]Client{c}) == nil {
+			t.Errorf("the sample secret %q of DOCS.md passes validation: an unedited paste would be a working, public secret", val)
+		}
+	}
+	if found == 0 {
+		t.Error("DOCS.md has no sample secret (a line starting with `secret: `): the test has nothing to check")
+	}
+}

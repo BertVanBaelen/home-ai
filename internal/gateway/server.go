@@ -36,8 +36,9 @@ type clientKey struct{}
 // /v1/choose. The two /v1 routes need a client's secret as a bearer token;
 // with no clients nobody gets in. A nil p means the add-on is switched off; l
 // must be set. Responses and log lines never hold the key, a secret or any
-// text of a call: the log gets the path, the status code, the client's name and
-// an option count. logs holds each client's request log behind the Ingress page
+// text of a call: the log gets the path, the status code, the client's name, an
+// option count and, for a 500 or 502, the kind of failure (a fixed phrase, see
+// send). logs holds each client's request log behind the Ingress page
 // (nil: none): every call that reaches the provider step or is refused with 429
 // goes into the caller's log, a 400 is only counted there, and a 401 is counted
 // once for the gateway (logs.AuthFailures), in no client's log.
@@ -145,7 +146,8 @@ func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
 			rl.Record(e)
 			h.send(w, r, http.StatusTooManyRequests, "daily_limit")
 		} else {
-			h.send(w, r, http.StatusInternalServerError, "internal")
+			// The error names the counter file (limit-<n>.tmp in the data folder) and the OS reason, nothing of the call.
+			h.send(w, r, http.StatusInternalServerError, "internal", "error", err.Error())
 		}
 		return
 	}
@@ -164,7 +166,8 @@ func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
 			e.Outcome = outTimeout
 		}
 		rl.Record(e)
-		h.send(w, r, http.StatusBadGateway, "provider", "options", len(req.Options))
+		// err is one of the adapter's fixed phrases or "provider returned status N": it never holds provider text.
+		h.send(w, r, http.StatusBadGateway, "provider", "options", len(req.Options), "error", err.Error())
 		return
 	}
 	// The answer is an offered id or null, nothing else: Choose has checked it.
@@ -233,7 +236,9 @@ func validOptionID(id string) bool {
 
 // send writes body as JSON (a string becomes {"error": body}) and logs one line
 // with the status code, the caller's name once known and the extra counts in
-// attrs, never any text of the call.
+// attrs. attrs hold counts and, for a failure, an error whose text is fixed (an
+// adapter phrase, a status number, a file path), never any text of the call, the
+// provider or a secret.
 func (h *handler) send(w http.ResponseWriter, r *http.Request, code int, body any, attrs ...any) {
 	if msg, ok := body.(string); ok {
 		body = map[string]string{"error": msg}
