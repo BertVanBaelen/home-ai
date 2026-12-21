@@ -1,0 +1,5 @@
+# Made-up test values, not secrets. A fingerprint is commit:file:rule:line, so these two stay valid only while the history is not rewritten.
+# TestContractGolden: the secret of the pretend client "saldo", a constant in the test.
+47a988c50385b9ba1c394e4ff54a81c75fb0d9fa:internal/gateway/contract_test.go:generic-api-key:311
+# TestRefusedRequestsAreOnlyCounted: the marker text the test searches for to prove a refused request leaves no text behind.
+6bc1d419e6df8f5868d1c08dae1a3eb64225682b:internal/gateway/server_test.go:generic-api-key:601
