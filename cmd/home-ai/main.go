@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,12 +28,42 @@ import (
 var version = "0.1.0-dev"
 
 const (
-	listenPort  = "8099"               // fixed: the page and the log say so, a client adds it to the hostname itself
-	listenAddr  = ":" + listenPort     // the API the clients call, each behind its own secret
-	ingressAddr = ":8100"              // the request page, for Home Assistant Ingress only (ingress_port in config.yaml)
-	optionsFile = "/data/options.json" // written by Home Assistant
-	limitFile   = "/data/limit.json"   // the daily counter of each client
+	listenPort = "8099" // fixed: the page and the log say so, a client adds it to the hostname itself
+
+	defaultAPIAddr     = ":" + listenPort     // the API the clients call, each behind its own secret
+	defaultIngressAddr = ":8100"              // the request page, for Home Assistant Ingress only (ingress_port in config.yaml)
+	defaultOptionsFile = "/data/options.json" // written by Home Assistant
+	defaultLimitFile   = "/data/limit.json"   // the daily counter of each client
 )
+
+// settings is where the gateway listens and which files it reads and writes. Home Assistant sets none
+// of the HOME_AI_* variables, so in the add-on every value is its default above; a developer sets them
+// to run the gateway on a PC. The log and the page keep saying port 8099, the port a client dials.
+type settings struct{ api, ingress, options, limit string }
+
+func settingsFrom(getenv func(string) string) settings {
+	pick := func(name, def string) string {
+		if v := strings.TrimSpace(getenv(name)); v != "" {
+			return v
+		}
+		return def
+	}
+	return settings{
+		api:     pick("HOME_AI_ADDR", defaultAPIAddr),
+		ingress: pick("HOME_AI_INGRESS_ADDR", defaultIngressAddr),
+		options: pick("HOME_AI_OPTIONS_FILE", defaultOptionsFile),
+		limit:   pick("HOME_AI_LIMIT_FILE", defaultLimitFile),
+	}
+}
+
+// healthTarget is the loopback address of the API: the same port, whatever host it is bound to.
+func healthTarget(api string) (string, error) {
+	_, port, err := net.SplitHostPort(api)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort("127.0.0.1", port), nil
+}
 
 // shutdownGrace is how long a stop waits for requests that are still running. A choose call can wait
 // up to 60 s for the provider, so a stop in the middle of one is cut off after this; a test shortens it.
@@ -48,7 +79,10 @@ func main() {
 	case "serve":
 		err = serve()
 	case "healthcheck":
-		err = healthcheck("127.0.0.1" + listenAddr)
+		var target string
+		if target, err = healthTarget(settingsFrom(os.Getenv).api); err == nil {
+			err = healthcheck(target)
+		}
 	case "version", "--version", "-v":
 		fmt.Println(version)
 	default:
@@ -62,11 +96,12 @@ func main() {
 }
 
 func serve() error {
-	ln, err := net.Listen("tcp", listenAddr)
+	st := settingsFrom(os.Getenv)
+	ln, err := net.Listen("tcp", st.api)
 	if err != nil {
 		return err
 	}
-	ingressLn, err := net.Listen("tcp", ingressAddr)
+	ingressLn, err := net.Listen("tcp", st.ingress)
 	if err != nil {
 		ln.Close()
 		return err
@@ -75,7 +110,7 @@ func serve() error {
 	defer stop()
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(log)
-	return run(ctx, ln, ingressLn, optionsFile, limitFile, log)
+	return run(ctx, ln, ingressLn, st.options, st.limit, log)
 }
 
 // run serves the API on ln and the request page on ingressLn until ctx ends or

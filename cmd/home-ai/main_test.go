@@ -326,3 +326,29 @@ func TestRunStopWithACallInFlightIsNormal(t *testing.T) {
 		t.Error("the call to the provider was not cut off by the stop")
 	}
 }
+
+// Home Assistant sets none of the HOME_AI_* variables, so in the add-on every value stays fixed; a
+// developer sets them to run the gateway on a PC. A blank value counts as not set.
+func TestSettingsFromTheEnvironment(t *testing.T) {
+	if got, want := settingsFrom(func(string) string { return "" }), (settings{":8099", ":8100", "/data/options.json", "/data/limit.json"}); got != want {
+		t.Errorf("without variables the add-on keeps its fixed values: got %+v, want %+v", got, want)
+	}
+	env := map[string]string{"HOME_AI_ADDR": "127.0.0.1:8099", "HOME_AI_INGRESS_ADDR": " 127.0.0.1:18100 ",
+		"HOME_AI_OPTIONS_FILE": `D:\x\options.json`, "HOME_AI_LIMIT_FILE": "  "}
+	got := settingsFrom(func(k string) string { return env[k] })
+	if want := (settings{"127.0.0.1:8099", "127.0.0.1:18100", `D:\x\options.json`, "/data/limit.json"}); got != want {
+		t.Errorf("variables replace the values, a blank one does not: got %+v, want %+v", got, want)
+	}
+}
+
+// The healthcheck asks the port of the API address on the loopback, whatever host the API is bound to.
+func TestHealthTarget(t *testing.T) {
+	for in, want := range map[string]string{":8099": "127.0.0.1:8099", "127.0.0.1:9000": "127.0.0.1:9000", "[::]:8099": "127.0.0.1:8099", "0.0.0.0:7": "127.0.0.1:7"} {
+		if got, err := healthTarget(in); err != nil || got != want {
+			t.Errorf("healthTarget(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := healthTarget("no-port"); err == nil {
+		t.Error("an address without a port must be an error")
+	}
+}
