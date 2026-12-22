@@ -54,9 +54,9 @@ func TestLocalModels(t *testing.T) {
 	defer dl.Close()
 	m := modelSpec{ID: "tiny", Size: int64(len(weights)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(weights))), URL: dl.URL}
 	s := projectStore(t, Config{Provider: "custom", BaseURL: stub.BaseURL, Model: "external"})
-	s.local = newLocal(filepath.Dir(s.path), []modelSpec{m})
+	feed := testFeed(t)
+	s.local = openLocal(filepath.Dir(s.path), []modelSpec{m}, feed.source)
 	defer s.local.close()
-	s.local.bin = filepath.Join(t.TempDir(), "nonexistent-llama-server")
 	l := NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now)
 	ui := s.UI(l, testAddress)
 	project := Project{ID: "test", DailyLimit: 5, Root: &Feature{Kind: KindChat, Provider: "local", Model: "tiny", Allowed: true}}
@@ -79,9 +79,8 @@ func TestLocalModels(t *testing.T) {
 	if w := adminPost(ui, "install", s.token, `{"id":"another"}`); w.Code == 200 {
 		t.Fatal("unknown model allowed")
 	}
-	if w := adminPost(ui, "install", s.token, `{"id":"tiny"}`); w.Code != 200 {
-		t.Fatalf("install: %d %s", w.Code, w.Body)
-	}
+	plan := preview(t, ui, s.token, m.ID)
+	confirm(t, ui, s.token, plan)
 	s.local.jobs.Wait()
 	if !s.local.ready("tiny") {
 		t.Fatal("verified model not ready")
@@ -93,16 +92,22 @@ func TestLocalModels(t *testing.T) {
 	if w := adminPost(ui, "remove", s.token, `{"id":"tiny"}`); w.Code == 200 {
 		t.Fatal("assigned model removed")
 	}
-	g := rig{h: s.Handler(l, slog.Default())}
-	if code, _ := g.do("POST", "/v2/chat", secret, `{"message":"local only"}`); code != 502 || cloud.Load() != 0 {
-		t.Fatalf("runtime missing: status %d, cloud %d", code, cloud.Load())
+	if w := adminPost(ui, "remove_engine", s.token, `{}`); w.Code == 200 {
+		t.Fatal("assigned engine removed")
 	}
-	restart := newLocal(filepath.Dir(s.path), []modelSpec{m})
+	restart := openLocal(filepath.Dir(s.path), []modelSpec{m}, feed.source)
 	restart.jobs.Wait()
 	if !restart.ready(m.ID) {
 		t.Fatal("did not recover completed install")
 	}
 	restart.close()
+	if err := os.WriteFile(s.local.bin, []byte("tampered"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	g := rig{h: s.Handler(l, slog.Default())}
+	if code, _ := g.do("POST", "/v2/chat", secret, `{"message":"local only"}`); code != 502 || cloud.Load() != 0 {
+		t.Fatalf("runtime missing: status %d, cloud %d", code, cloud.Load())
+	}
 	project.Root = &Feature{Kind: KindChat, Provider: "custom", Model: "external"}
 	if err := s.put(project); err != nil {
 		t.Fatal(err)
@@ -113,7 +118,7 @@ func TestLocalModels(t *testing.T) {
 	if err := os.WriteFile(s.local.path("tiny"), []byte(strings.Repeat("x", len(weights))), 0600); err != nil {
 		t.Fatal(err)
 	}
-	broken := newLocal(filepath.Dir(s.path), []modelSpec{m})
+	broken := openLocal(filepath.Dir(s.path), []modelSpec{m}, feed.source)
 	defer broken.close()
 	broken.jobs.Wait()
 	if broken.ready(m.ID) {

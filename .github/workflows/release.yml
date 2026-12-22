@@ -96,7 +96,9 @@ jobs:
           tags: |
             ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
             ${{ steps.version.outputs.dev != 'true' && format('{0}:latest', steps.version.outputs.image) || '' }}
-          build-args: VERSION=${{ steps.version.outputs.version }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            ENGINE_PUBLIC_KEY=${{ vars.ENGINE_PUBLIC_KEY }}
           provenance: mode=max
           sbom: true
 

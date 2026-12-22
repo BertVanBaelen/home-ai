@@ -39,12 +39,17 @@ type localModel struct {
 }
 
 type localModels struct {
-	dir, bin string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	models   map[string]localModel
-	jobs     sync.WaitGroup
+	dir, bin    string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	models      map[string]localModel
+	jobs        sync.WaitGroup
+	source      engineSource
+	engine      engineSpec
+	pending     installPlan
+	busy        bool
+	engineError string
 
 	// A single CPU worker holds one model. The lease covers startup through
 	// reading the response, including any time spent switching models.
@@ -57,9 +62,14 @@ type localModels struct {
 }
 
 func newLocal(dir string, specs []modelSpec) *localModels {
+	return openLocal(dir, specs, officialEngines())
+}
+
+func openLocal(dir string, specs []modelSpec, source engineSource) *localModels {
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &localModels{dir: filepath.Join(dir, "models"), bin: "llama-server", ctx: ctx, cancel: cancel,
+	l := &localModels{dir: filepath.Join(dir, "models"), source: source, ctx: ctx, cancel: cancel,
 		models: map[string]localModel{}, lease: make(chan struct{}, 1)}
+	l.restoreEngine()
 	for _, m := range specs {
 		l.models[m.ID] = localModel{m, "absent"}
 	}
@@ -69,7 +79,17 @@ func newLocal(dir string, specs []modelSpec) *localModels {
 	for _, m := range specs {
 		os.Remove(l.path(m.ID) + ".part")
 		if _, err := os.Stat(l.path(m.ID)); !os.IsNotExist(err) {
-			l.start(m, true)
+			l.models[m.ID] = localModel{m, "verifying"}
+			l.jobs.Go(func() {
+				f, err := os.Open(l.path(m.ID))
+				if err == nil {
+					err = checkedCopy(io.Discard, f, m)
+					f.Close()
+				}
+				l.mu.Lock()
+				l.models[m.ID] = localModel{m, modelStatus(err)}
+				l.mu.Unlock()
+			})
 		}
 	}
 	l.mu.Unlock()
@@ -94,47 +114,20 @@ func (l *localModels) status(id string) string {
 	defer l.mu.Unlock()
 	return l.models[id].Status
 }
-func (l *localModels) ready(id string) bool { return l.status(id) == "installed" }
-
-func (l *localModels) install(id string) error {
+func (l *localModels) ready(id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	m, ok := l.models[id]
-	if !ok || l.ctx.Err() != nil || m.Status == "installed" || m.Status == "verifying" || m.Status == "installing" {
-		return errors.New("model unavailable")
-	}
-	l.start(m.modelSpec, false)
-	return nil
+	return l.bin != "" && l.models[id].Status == "installed"
 }
 
-func (l *localModels) start(m modelSpec, verify bool) {
-	status := "installing"
-	if verify {
-		status = "verifying"
+func modelStatus(err error) string {
+	if errors.Is(err, syscall.ENOSPC) {
+		return "no_space"
 	}
-	l.models[m.ID] = localModel{m, status}
-	l.jobs.Go(func() {
-		var err error
-		if verify {
-			var f *os.File
-			f, err = os.Open(l.path(m.ID))
-			if err == nil {
-				err = checkedCopy(io.Discard, f, m)
-				f.Close()
-			}
-		} else {
-			err = l.download(l.ctx, m)
-		}
-		status := "installed"
-		if errors.Is(err, syscall.ENOSPC) {
-			status = "no_space"
-		} else if err != nil {
-			status = "failed"
-		}
-		l.mu.Lock()
-		l.models[m.ID] = localModel{m, status}
-		l.mu.Unlock()
-	})
+	if err != nil {
+		return "failed"
+	}
+	return "installed"
 }
 
 func checkedCopy(dst io.Writer, src io.Reader, m modelSpec) error {
@@ -144,37 +137,53 @@ func checkedCopy(dst io.Writer, src io.Reader, m modelSpec) error {
 		return err
 	}
 	if n != m.Size || hex.EncodeToString(sum.Sum(nil)) != m.SHA256 {
-		return errors.New("invalid model file")
+		return errors.New("unexpected size or SHA-256")
 	}
 	return nil
 }
 
 func (l *localModels) download(ctx context.Context, m modelSpec) error {
-	if err := os.MkdirAll(l.dir, 0700); err != nil {
-		return err
-	}
-	if err := checkSpace(l.dir, m.Size); err != nil {
-		return err
-	}
+	return downloadFile(ctx, m, l.path(m.ID))
+}
+
+func downloadResponse(ctx context.Context, url string) (*http.Response, error) {
 	client := &http.Client{Timeout: time.Hour, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 5 || r.URL.Scheme != "https" {
 			return http.ErrUseLastResponse
 		}
 		return nil
 	}}
-	req, err := http.NewRequestWithContext(ctx, "GET", m.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		return nil, errors.New("unexpected download response")
+	}
+	return resp, nil
+}
+
+func downloadFile(ctx context.Context, m modelSpec, path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := checkSpace(dir, m.Size); err != nil {
+		return err
+	}
+	resp, err := downloadResponse(ctx, m.URL)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 || resp.ContentLength >= 0 && resp.ContentLength != m.Size {
-		return errors.New("unexpected model response")
+	if resp.ContentLength >= 0 && resp.ContentLength != m.Size {
+		return errors.New("unexpected download size")
 	}
-	path := l.path(m.ID)
 	tmp, err := os.OpenFile(path+".part", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -196,13 +205,13 @@ func (l *localModels) download(ctx context.Context, m modelSpec) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func (s *Projects) removeModel(id string) error {
+func (s *Projects) removeLocal(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, a := range s.accounts {
-		uses := func(f Feature) bool { return f.Provider == "local" && f.Model == id }
+		uses := func(f Feature) bool { return f.Provider == "local" && (id == "" || f.Model == id) }
 		if uses(a.v1) || slices.ContainsFunc(a.project.routes(), uses) {
-			return errors.New("model in use")
+			return errAssigned
 		}
 	}
 	l := s.local
@@ -210,10 +219,25 @@ func (s *Projects) removeModel(id string) error {
 	case l.lease <- struct{}{}:
 		defer func() { <-l.lease }()
 	default:
-		return errors.New("local runtime busy")
+		return errBusy
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.busy {
+		return errBusy
+	}
+	l.pending = installPlan{}
+	if id == "" {
+		if l.bin == "" {
+			return errEngine
+		}
+		l.stop()
+		if err := os.Remove(l.bin); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		l.engine, l.bin, l.engineError = engineSpec{}, "", ""
+		return os.Remove(filepath.Join(l.dir, "engine.json"))
+	}
 	m, ok := l.models[id]
 	if !ok || m.Status == "installing" || m.Status == "verifying" {
 		return errors.New("model unavailable")
@@ -263,10 +287,22 @@ func (l *localModels) runtime(ctx context.Context, id string) (*http.Client, err
 		}
 	}
 	l.stop()
+	f, err := verifiedEngine(l.bin, l.engine)
+	if err != nil {
+		l.mu.Lock()
+		l.bin, l.engine, l.engineError = "", engineSpec{}, "verification"
+		l.mu.Unlock()
+		return nil, errUnreachable
+	}
+	defer f.Close()
+	return l.startWorker(ctx, id, f)
+}
+
+func (l *localModels) startWorker(ctx context.Context, id string, f *os.File) (*http.Client, error) {
 	socket := filepath.Join(l.dir, "llama.sock")
 	l.socket = socket
 	os.Remove(socket)
-	cmd := exec.CommandContext(l.ctx, l.bin, "--host", socket, "--model", l.path(id), "--alias", id,
+	cmd := engineCommand(l.ctx, f, "--host", socket, "--model", l.path(id), "--alias", id,
 		"--offline", "--no-webui", "--log-disable", "--ctx-size", "8192", "--parallel", "1")
 	if err := cmd.Start(); err != nil {
 		return nil, errUnreachable

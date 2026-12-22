@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -149,7 +150,7 @@ func (s *Projects) state(w http.ResponseWriter, r *http.Request) {
 		custom = map[string]any{"model": p.Model, "external": p.LeavesNetwork}
 	}
 	prs := slices.Sorted(maps.Keys(profiles))
-	writeJSON(w, 200, map[string]any{"token": s.token, "projects": projects, "providers": keys, "custom": custom, "profiles": prs, "local": s.local.list()})
+	writeJSON(w, 200, map[string]any{"token": s.token, "projects": projects, "providers": keys, "custom": custom, "profiles": prs, "local": s.local.list(), "engine": s.local.engineView()})
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -172,18 +173,27 @@ func (s *Projects) manage(w http.ResponseWriter, r *http.Request, l *Limiter) {
 	result := map[string]string{}
 	var err error
 	switch action := r.PathValue("action"); action {
-	case "install", "remove":
+	case "plan", "install", "remove", "remove_engine":
 		var req struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Confirm string `json:"confirm"`
 		}
-		if !decodeBody(w, r, &req) {
+		if !decodeBody(w, r, &req) || action == "remove" && req.ID == "" || action == "remove_engine" && req.ID != "" {
 			err = errors.New("bad model")
 			break
 		}
-		if action == "install" {
-			err = s.local.install(req.ID)
-		} else {
-			err = s.removeModel(req.ID)
+		switch action {
+		case "plan":
+			var p installPlan
+			p, err = s.local.plan(r.Context(), req.ID)
+			if err == nil {
+				writeJSON(w, 200, p)
+				return
+			}
+		case "install":
+			err = s.local.install(req.ID, req.Confirm)
+		default:
+			err = s.removeLocal(req.ID)
 		}
 	case "create", "update":
 		var project Project
@@ -221,7 +231,22 @@ func (s *Projects) manage(w http.ResponseWriter, r *http.Request, l *Limiter) {
 		return
 	}
 	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": "not_saved"})
+		code := "not_saved"
+		switch {
+		case errors.Is(err, errEngine):
+			code = "engine"
+		case errors.Is(err, errCurrent):
+			code = "current"
+		case errors.Is(err, errPlan):
+			code = "plan"
+		case errors.Is(err, errBusy):
+			code = "busy"
+		case errors.Is(err, errAssigned):
+			code = "assigned"
+		case errors.Is(err, syscall.ENOSPC):
+			code = "no_space"
+		}
+		writeJSON(w, 400, map[string]string{"error": code})
 		return
 	}
 	writeJSON(w, 200, result)

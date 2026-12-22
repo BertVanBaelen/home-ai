@@ -1,0 +1,67 @@
+name: Local AI engine
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - engine/**
+      - .github/workflows/engine.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'BertVanBaelen/home-ai' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the native Alpine binary
+        run: docker buildx build --platform linux/${{ matrix.arch }} --output type=local,dest=out engine
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: build
+    if: github.repository == 'BertVanBaelen/home-ai' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    environment: engine-release
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-*
+          path: dist
+      - name: Sign both manifests without executing build artifacts
+        env:
+          ENGINE_SIGNING_KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+          ENGINE_PUBLIC_KEY: ${{ vars.ENGINE_PUBLIC_KEY }}
+        run: python3 engine/sign.py
+      - name: Publish a versioned engine only, never the add-on or latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "engine-v1-$GITHUB_RUN_NUMBER" release/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Local AI engine · build $GITHUB_RUN_NUMBER" \
+            --notes "CPU llama.cpp for Home AI on Alpine Linux. See LICENSE.txt for notices."

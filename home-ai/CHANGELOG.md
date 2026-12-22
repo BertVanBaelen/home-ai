@@ -1,7 +1,8 @@
 # Changelog
 
 ## 0.1.0-dev
-- First version of Home AI, a shared AI add-on for Home Assistant. It started as the `saldo-ai` add-on of BertVanBaelen/Saldo (moved here from commit c7221d0) and is now generic: several client add-ons ask it small questions, and **one** AI provider that you choose answers: **Gemini**, **OpenAI** or any **OpenAI-compatible server** (`custom`, for example one on your own network).
+- First version of Home AI, a shared AI add-on for Home Assistant. It started as the `saldo-ai` add-on of BertVanBaelen/Saldo (moved here from commit c7221d0). Projects and features can use Gemini, OpenAI, an OpenAI-compatible server or local AI.
+- The first local model offers a signed llama.cpp engine for this machine only. Confirm the total download in **Lokale modellen**. Manage the shared engine under **Instellingen → Lokale AI**. Existing verified model files can be reused.
 - **Off until you choose a provider, and it answers nobody until you add a client.** A fresh install sends nothing anywhere. Read "What leaves your network" in the Documentation tab before you pick a provider.
 - Options: `provider`, `api_key`, `model`, `base_url` (`custom` only) and the list `clients`. Each client entry has a `name`, its own `secret` (at least 16 characters), a `profile`, and optionally a `daily_limit` (a cost stop, default 300 questions a day for that client, kept across restarts in `/data/limit.json`), `show_requests` and `context`. Names and secrets must be unique; the add-on checks that at start.
 - The wire is contract v1 (`docs/contract-v1.md` with golden files in `contract/v1/`): `GET /healthz`, `GET /v1/status` (about the calling client only) and `POST /v1/choose` (pick one option from a list, or none), with fixed error codes. One profile is built in: `saldo-categorise`, which is what Saldo asks with.

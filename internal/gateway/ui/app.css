@@ -21,7 +21,8 @@ h2 { font-size: 1.25rem; margin: 0; letter-spacing: -.025em; }
 p { margin: .2rem 0 .75rem; }
 .muted { color: var(--muted); }
 .bar { background: var(--card); border-bottom: 1px solid var(--line); }
-.wrap { width: min(1120px, 100% - 64px); margin-inline: auto; overflow-wrap: anywhere; }
+.wrap { width: min(1120px, 100% - 64px); margin-inline: auto; }
+.wrap,dialog { overflow-wrap: anywhere; }
 .top,.row,nav,.brand,.tools { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .top { min-height: 74px; gap: clamp(22px, 5vw, 76px); }
 .brand { color: var(--btn); font-size: 22px; font-weight: 710; letter-spacing: -.75px; }
@@ -108,7 +109,7 @@ textarea { min-height: 5rem; resize: vertical; }
 .off { margin: 0; padding: .65rem .8rem; color: var(--muted); }
 .foot { display: flex; flex-wrap: wrap; gap: .2rem 1rem; padding: .45rem .8rem; border-top: 1px solid var(--line);
   color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
-@media(max-width: 880px) {
+@media(max-width: 960px) {
   .grid { grid-template-columns: minmax(0,1fr); }
   .wrap { width: calc(100% - 32px); }
   .top { gap: 8px; padding-top: 12px; }

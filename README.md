@@ -32,7 +32,20 @@ For trying it or developing it. In Home Assistant none of this applies: the add-
    Invoke-RestMethod http://127.0.0.1:8099/v1/choose -Method Post -Headers $h -ContentType application/json -Body '{"fields":{"counterparty":"BAKKERIJ DE GRAANKORREL","communication":"bancontact","direction":"out"},"options":[{"id":"1","label":"Boodschappen"},{"id":"2","label":"Wonen > Energie"}]}'
    ```
 
-The management page on port 8100 answers only Home Assistant's Supervisor, not a desktop browser. The gateway stores `projects.json` (which can contain provider keys) and `models/` beside the limit file. Use a private data directory. The Linux add-on image builds `llama-server`; a standalone Go build does not include that executable. Client apps use port 8099. Saldo asks only after a real bank sync, never in demo mode.
+The management page on port 8100 answers only Home Assistant's Supervisor, not a desktop browser. The gateway stores `projects.json` (which can contain provider keys) and `models/` beside the limit file. Use a private data directory. Client apps use port 8099. Saldo asks only after a real bank sync, never in demo mode.
+
+## Optional local engine
+
+The app image contains no llama.cpp executable, model weights or compiler. Cloud use and Saldo v1 need no local engine. On the first local installation the administrator confirms the Linux CPU build and model sizes. Only that architecture's signed engine is installed; other models share it. Inference and restarts work offline.
+
+**First publication (maintainers):**
+
+1. Create a dedicated Ed25519 signing key **outside the checkout** in a private directory. With OpenSSL 3: `openssl genpkey -algorithm ED25519 -out engine.pem`. Keep a protected backup. Set the repository Actions **variable** `ENGINE_PUBLIC_KEY` to the single line from `openssl pkey -in engine.pem -pubout -outform DER | openssl base64 -A` (use a binary-safe shell). This is the public key only.
+2. Create the `engine-release` GitHub environment. Restrict deployments to the `main` branch only, require trusted reviewers, and set **its environment secret** `ENGINE_SIGNING_KEY` to the private PEM. Never expose it to a pull request, repository-wide job or Docker build. Protect `main` and review changes to the signing workflow.
+3. After review on `main`, run **Local AI engine** there, or use its automatic run on changes to `engine/` or the workflow. Native AMD64 and ARM64 jobs build pinned llama.cpp and smoke-test it on Alpine with networking disabled. The separate publishing job signs the actual version, architecture, build number, byte size and SHA-256 of each output. It publishes `engine-v1-<run number>` as a prerelease with two binaries, their signed JSON descriptors and `LICENSE.txt`. It does not publish the app. Never replace a tag; start a new run for a new build.
+4. Publish the add-on through its normal **Release** workflow with the same public variable set. For a local image, pass `--build-arg ENGINE_PUBLIC_KEY` with that variable exported. The key is compiled into the gateway; without it, local installs are disabled. The app build does not fetch any engine. Keep the key stable across app releases: changing it invalidates older signatures, including on disk.
+
+Later engine releases need no app rebuild while the `engine-v1` protocol, Linux ABI and key remain compatible. Keep both Alpine pins and runtime libraries compatible. Check installation, offline restart and a real inference on both supported machines before rollout. Never disable Home Assistant protection mode to make a binary run.
 
 ## Documentation
 - [`home-ai/DOCS.md`](home-ai/DOCS.md): the installer's documentation (options, clients, what leaves your network, troubleshooting).

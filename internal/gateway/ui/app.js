@@ -196,7 +196,7 @@ async function load() {
 
 const byId = id => document.getElementById(id);
 const panel = byId("panel"), dialog = byId("dialog"), editor = byId("editor");
-const tabs = ["projects", "local", "cloud"];
+const tabs = ["projects", "local", "cloud", "settings"];
 let state, page = "projects", scope = "", revision = 0;
 const providers = { openai: "OpenAI", gemini: "Google Gemini", local: "Lokaal", custom: "Eigen server" };
 const errors = {
@@ -206,7 +206,14 @@ const errors = {
   daily_limit: "De daglimiet van dit project is bereikt.",
   off: "Er is nog geen model beschikbaar.",
   bad_request: "Ongeldige invoer of te lang bericht.",
+  engine: "Geen geverifieerde engine gevonden. Controleer de internetverbinding en of er een officiële build beschikbaar is.",
+  current: "De nieuwste engine is al geïnstalleerd.",
+  plan: "De installatiegegevens zijn verlopen of gewijzigd. Open het overzicht opnieuw.",
+  busy: "Lokale AI is in gebruik. Probeer opnieuw zodra de lopende taak klaar is.",
+  assigned: "Wijzig eerst alle lokale toewijzingen, ook de actieve v1-keuze.",
+  no_space: "Onvoldoende opslagruimte. Maak ruimte vrij en probeer opnieuw.",
 };
+const readyModels = () => state.engine.build ? state.local.filter(m => m.status === "installed") : [];
 const routes = p => p.root ? [p.root] : p.features;
 const route = (p, id) => routes(p).find(f => f.id === (id || p.default || ""));
 const titleOf = item => item.name || item.id;
@@ -325,7 +332,7 @@ function projectsPage() {
   const cards = block("stack", ...state.projects.map(projectCard));
   if (!state.projects.length) cards.append(block("box", el("h2", "", "Nog geen projecten"),
     el("p", "muted", "Installeer een lokaal model of stel een cloudsleutel in. Maak daarna een project voor je toepassing.")));
-  const local = state.local.filter(m => m.status === "installed");
+  const local = readyModels();
   const keys = Object.keys(state.providers).filter(k => state.providers[k]);
   const side = block("stack", block("box", el("h2", "", "Beschikbare modellen"),
     el("p", "hint", local.length + " lokaal geïnstalleerd"), ...local.map(m => el("small", "", m.id)),
@@ -355,19 +362,96 @@ function modelCard(title, status, dep, ...tools) {
     block("assignment", el("strong", "", dep.length ? "In gebruik door" : "Niet in gebruik"), ...dep.map(s => el("small", "", s))));
 }
 
+const mb = bytes => oneDecimal.format(bytes / 1000000) + " MB";
+const hardware = () => state.engine.arch.toUpperCase() + " · " + nf.format(state.engine.cpus) + " logische CPU’s";
+const engineName = e => "llama.cpp " + e.version + " · build " + e.build;
+
+async function installation(model) {
+  const token = state.token;
+  const cancel = button("Annuleren", () => dialog.close());
+  const loading = el("p", "hint", "Installatiegegevens controleren…");
+  showDialog("Lokale AI", loading, cancel);
+  try {
+    const plan = await post("plan", { id: model?.id || "" }, token);
+    if (!loading.isConnected || !dialog.open) return;
+    const summary = block("stack", el("small", "", "Gedetecteerd op deze machine: " + hardware()),
+      tile("Engine voor Linux · " + plan.arch.toUpperCase(), engineName(plan),
+        plan.engineSize ? mb(plan.engineSize) + " van GitHub" : "Al geïnstalleerd · wordt hergebruikt"));
+    if (model) summary.append(tile("Model", model.id, plan.total === plan.engineSize
+      ? "GGUF al aanwezig · geen nieuwe download" : mb(plan.total - plan.engineSize) + " van Hugging Face"));
+    else summary.append(el("small", "", "Voor de wissel test Home AI de geïnstalleerde modellen lokaal met een kort testbericht. Je eigen vragen worden niet gebruikt."));
+    summary.append(block("row assignment", el("strong", "", "Totale download"), el("strong", "", mb(plan.total))),
+      el("small", "", "Home AI controleert de bestanden vóór gebruik. Na de installatie werkt lokale AI zonder internet."));
+    const start = button("Downloaden en installeren", async () => {
+      start.disabled = cancel.disabled = true;
+      await save("install", { id: plan.id, confirm: plan.confirm }, "Installatie gestart. De status wordt automatisch vernieuwd.", token);
+      start.disabled = cancel.disabled = false;
+    }, "");
+    showDialog(model ? "Installatie bevestigen" : "Engine bijwerken", summary, block("tools assignment", cancel, start));
+  } catch (err) {
+    if (dialog.open && loading.isConnected) showDialog("Lokale AI", el("p", "", err.message), cancel);
+  }
+}
+
+function engineNotice() {
+  const e = state.engine;
+  if (!e.configured) return el("p", "notice", "Deze Home AI-build heeft geen vertrouwde engine voor dit platform. Cloudmodellen blijven beschikbaar.");
+  if (e.busy) return el("p", "hint", "Bezig met downloaden en controleren…");
+  if (e.error) return el("p", "notice", (errors[e.error] || "Download, controle of start van de engine mislukt.")
+    + (e.build ? " De vorige versie blijft beschikbaar." : " Probeer de installatie opnieuw."));
+  return el("p", "hint", e.build ? "Alle lokale modellen delen deze engine." : "Bij het eerste model installeer je ook de passende engine.");
+}
+
+function settingsPage() {
+  const e = state.engine, dep = uses("local");
+  const saved = state.local.filter(m => m.status === "installed");
+  const size = saved.reduce((n, m) => n + m.size, 0);
+  heading("Instellingen", "Beheer de gedeelde engine op deze Home Assistant-machine.");
+  const tools = block("tools");
+  if (e.build) {
+    const update = button("Bijwerken", () => installation());
+    const remove = button("Verwijderen", () => {
+      const token = state.token;
+      showDialog("Engine verwijderen", el("p", "", "Je modelbestanden blijven bewaard. Je kunt ze pas weer gebruiken nadat je de engine opnieuw hebt geïnstalleerd."),
+        block("tools", button("Annuleren", () => dialog.close()),
+          button("Engine verwijderen", () => save("remove_engine", {}, "Engine verwijderd.", token), "danger")));
+    }, "danger");
+    update.disabled = e.busy;
+    remove.disabled = e.busy || dep.length > 0;
+    tools.append(update, remove);
+  }
+  tools.append(button("Lokale modellen", () => navigate("local"), "soft"));
+  panel.append(block("box", block("row", block("", el("h2", "", "Lokale AI"), el("small", "", hardware())), tools),
+    block("stats assignment", tile("Engine", e.build ? engineName(e) : "Niet geïnstalleerd", mb(e.size)),
+      tile("Modellen", mb(size), saved.length === 1 ? "1 geverifieerd GGUF-bestand" : saved.length + " geverifieerde GGUF-bestanden"),
+      tile("Opslag in gebruik", mb(e.size + size), "Engine en modellen")),
+    engineNotice(), ...dep.map(v => el("small", "", v)),
+    el("p", "hint", "Een lopend antwoord wordt nooit onderbroken. Verwijderen kan pas als er geen lokale toewijzingen meer zijn.")));
+}
+
 function localPage() {
-  heading("Lokale modellen", "Installeer een model op deze Home Assistant-machine. Alleen de download heeft internet nodig.");
+  const e = state.engine;
+  heading("Lokale modellen", "Alleen installatie en updates hebben internet nodig.", button("Instellingen", () => navigate("settings")));
   const labels = { installed: "Geïnstalleerd", absent: "Niet geïnstalleerd", installing: "Downloaden en controleren…",
     verifying: "Controleren…", no_space: "Onvoldoende opslagruimte", failed: "Download of controle mislukt" };
-  const list = block("stack");
+  const list = block("stack", block("box", el("h2", "", e.build ? engineName(e) : "Lokale AI"),
+    el("small", "", hardware()), engineNotice()));
   for (const m of state.local) {
     const dep = uses("local", m.id);
     const installed = m.status === "installed";
-    const action = installed ? "Verwijderen" : "Installeren";
-    const b = button(action, () => save(installed ? "remove" : "install", { id: m.id },
-      installed ? "Model verwijderd." : "Installatie gestart."), installed ? "danger" : "");
-    b.disabled = (installed && dep.length > 0) || ["verifying", "installing"].includes(m.status);
-    list.append(modelCard(m.id, labels[m.status] + " · " + nf.format(Math.ceil(m.size / 1000000)) + " MB · GGUF", dep, b));
+    const tools = [];
+    if (!installed || !e.build) {
+      const install = button(installed ? "Engine installeren" : "Installeren", () => installation(m), "");
+      install.disabled = !e.configured || e.busy || ["verifying", "installing"].includes(m.status);
+      tools.push(install);
+    }
+    if (installed) {
+      const remove = button("Verwijderen", () => save("remove", { id: m.id }, "Model verwijderd."), "danger");
+      remove.disabled = e.busy || dep.length > 0;
+      tools.push(remove);
+    }
+    const label = installed && !e.build ? "Model aanwezig · engine ontbreekt" : labels[m.status];
+    list.append(modelCard(m.id, label + " · " + mb(m.size) + " · GGUF", dep, ...tools));
   }
   panel.append(list, el("p", "hint", "llama.cpp laadt één model tegelijk op de CPU. Bij uitval gaan je gegevens nooit automatisch naar de cloud."));
 }
@@ -461,7 +545,7 @@ function assignment(f, split, legacy, remove, changed) {
     allowed.checked = false;
     changed();
   });
-  const installed = state.local.filter(m => m.status === "installed");
+  const installed = readyModels();
   const available = Object.keys(providers).filter(k => state.providers[k] || (k === "local" && installed.length) || (k === "custom" && state.custom));
   if (f.provider && !available.includes(f.provider)) available.push(f.provider);
   const provider = select([["", "Kies een aanbieder"], ...available.map(k => [k, k === "custom" || k === "local" ? providers[k] : "Cloud · " + providers[k]])], f.provider);
@@ -671,6 +755,7 @@ function navigate(tab) {
   clearPanel();
   if (!state) return;
   if (tab === "local") localPage();
+  else if (tab === "settings") settingsPage();
   else if (tab === "cloud") cloudPage();
   else projectsPage();
 }
@@ -699,7 +784,7 @@ byId("refresh").addEventListener("click", refresh);
 byId("client").addEventListener("change", ev => { current = ev.target.value; load(); });
 function poll() {
   if (document.hidden) return;
-  if (!state || (page === "local" && !dialog.open)) refresh();
+  if (!state || ((page === "local" || page === "settings") && !dialog.open)) refresh();
   else load();
 }
 setInterval(poll, 10000);
