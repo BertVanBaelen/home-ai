@@ -60,7 +60,8 @@ jobs:
   # The add-on image for both platforms, without pushing (release.yml pushes).
   image:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Allow time to compile for arm64 under emulation on a cache miss.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +73,9 @@ jobs:
           file: home-ai/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: false
+          # Keep intermediate stages. GitHub scopes PR writes to the PR merge ref, not main.
+          cache-from: type=gha,scope=home-ai-image
+          cache-to: type=gha,scope=home-ai-image,mode=max
 
   # The one check that branch protection requires on main, so jobs can be added or renamed freely.
   ci-ok:
