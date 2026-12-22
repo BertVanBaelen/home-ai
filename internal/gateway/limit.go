@@ -79,11 +79,15 @@ func (l *Limiter) Today(client string, max int) (used, cap int) {
 // leaves the old count or the new one, never half a file or an empty one.
 // CreateTemp makes the file 0600.
 func (l *Limiter) save(s limitState) error {
+	return writePrivate(l.path, "limit-*.tmp", s)
+}
+
+func writePrivate(path, pattern string, s any) error {
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(l.path), "limit-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
 		return err
 	}
@@ -95,7 +99,7 @@ func (l *Limiter) save(s limitState) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Rename(tmp.Name(), l.path)
+		werr = os.Rename(tmp.Name(), path)
 	}
 	if werr != nil {
 		os.Remove(tmp.Name())

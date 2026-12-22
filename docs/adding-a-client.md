@@ -1,6 +1,30 @@
 # Adding a client to Home AI
 
-A guide for an AI (or a person) that has to let another application ask Home AI questions. It has two halves: the **Home AI side** (a new profile and every place that must change with it) and the **client side** (the code in the other application). Follow the numbered steps in order. You do not need anything but this file and the two repositories.
+Choose the wire first. Existing **v1** clients do not need to migrate. The numbered guide below describes a new built-in choice profile and the v1 client. For **v2**, use the project setup here instead of creating a v1 client entry. Chat does not require a profile; a new kind of choice still requires the profile work in Part A.
+
+## V2: opt-in projects and features
+
+1. As an administrator, open **Home AI** in the sidebar. Configure a key in **Cloudmodellen** or install a model in **Lokale modellen**. An existing `custom` server is also available.
+2. In **Projecten**, create a project with a stable ID, daily limit and one task/model. For multiple tasks add named features, give **each** a model and select the target for omitted feature IDs. There is no inheritance. Explicitly enable application access per task. Leave chat disabled unless the owner has approved what can be sent.
+3. Copy the generated secret once. The client sends `Authorization: Bearer <random text>` and `Content-Type: application/json` to the displayed host on port 8099. The secret identifies the project. Never accept runtime overrides of the project, URL, provider, profile, model, permissions or system instruction. A UI-created project has no v1 status or v1 choice route.
+
+For `POST /v2/choose` the selected built-in profile, validation, clipping, response and masking obligations are the same as for v1. Example for a project configured with `saldo-categorise`:
+
+```json
+{"feature":"categorise","fields":{"counterparty":"Example","communication":"","direction":"out"},"options":[{"id":"1","label":"Food"}]}
+```
+
+Only store a successful `{"choice":"1"}` after checking the ID against the offered list, or `{"choice":null}` for no choice. `POST /v2/chat` is separate:
+
+```json
+{"feature":"chatbot","message":"Explain how a monthly budget works."}
+```
+
+Success is `{"reply":"..."}`. Send one nonblank message of at most 4096 UTF-8 bytes; replies are nonblank and at most 8192 bytes. Each application call stands alone. Display the answer as untrusted text, never markup or an instruction to perform an action. Do not send other records, secrets or chat history. The Ingress test conversation is not an app API.
+
+Omit `feature` for the project model or the configured default feature. An empty or null feature is invalid. A wrong, unknown or prohibited task is **403**, never another model. Handle **400** as an input error, **401** as a secret error and **429** as the project-wide daily cap (including tests). The body limit is 64 KiB and the provider timeout 60 seconds. A failed provider call (**502**) consumes a call, not a successful answer. Never store an error, resend to another route or fall back to cloud. See `internal/gateway/routes_test.go` for examples.
+
+**Proposal only for Saldo.** Keep `ai_host`, `ai_secret`, the existing profile, counter, privacy setting and v1 lookup intact. If adding chat later, split the existing project into `categorise` and `chatbot`, keeping the v1 choice assignment on `categorise`. Explicitly enable only the v2 routes needed. Keep v1 for the existing sync until Saldo can reliably associate a v2 answer with its actual model and cache key; `/v1/status` describes only the active v1 route, not v2. Ask separately for chat consent, minimise each message and never forward banking history or send chat via v1. Changing the v1 provider/model can cause previously seen records to be processed again: restart Home AI between syncs.
 
 ## 1. How to use this guide
 
@@ -10,7 +34,7 @@ A guide for an AI (or a person) that has to let another application ask Home AI 
 4. Facts here are checked against the code at the time of writing. If a name, a file or a limit you find in the code differs from this guide, follow the code and say so in your hand-back.
 5. A test (`internal/gateway/guide_test.go`) fails when this guide names a file of this repository that does not exist, or shows a sample `secret: ` that is 16 characters or longer. It cannot tell you whether the prose is still right: read it with the code beside it.
 
-## 2. Rules that do not bend
+## 2. Rules that do not bend for v1
 
 These come from `docs/contract-v1.md` (sections 3, 7, 8 and 9). They are what keeps Home AI from becoming an open relay to the owner's paid provider key. If something you are asked to build breaks one, stop and say so instead of building it.
 

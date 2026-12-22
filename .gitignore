@@ -3,3 +3,6 @@
 *.exe
 *.test
 /local-*.json
+/projects.json
+/models/
+/projects-*.tmp

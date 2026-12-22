@@ -8,24 +8,49 @@
 <link rel="stylesheet" href="./app.css">
 </head>
 <body>
-<header class="top">
-  <h1>Home AI</h1>
-  <div class="actions">
-    <span id="pick" hidden><label for="client">Client</label> <select id="client"></select></span>
-    <span id="updated" class="muted"></span>
-    <button id="refresh" type="button">Vernieuwen</button>
+<header class="bar">
+  <div class="top wrap">
+    <div class="brand">
+      <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+        <path fill="#166534" d="M2 17Q2 15 4 13.5L17 3Q20 .6 23 3L36 13.5Q38 15 38 17V32Q38 38 32 38H8Q2 38 2 32Z"/>
+        <path fill="white" fill-rule="evenodd" d="M7 32l6-16h5l6 16h-4.5l-1-3.2h-6L11.4 32ZM13.5 25.5h4L15.5 19.5ZM26 16h5v16h-5Z"/>
+      </svg>Home AI
+    </div>
+    <nav aria-label="Hoofdnavigatie">
+      <button id="projects">Projecten</button>
+      <button id="local" aria-label="Lokale modellen"><span>Lokale modellen</span><b>Lokaal</b></button>
+      <button id="cloud">Cloud<span>modellen</span></button>
+      <button id="settings">Instellingen</button>
+    </nav>
+    <button class="outline" id="refresh" type="button">Vernieuwen</button>
   </div>
-  <p class="addr">Adres van deze gateway: <strong id="address"></strong> (poort 8099 staat vast)<br><span id="addrhint">Vul dit in als host in de client-add-on.</span></p>
 </header>
-<main>
+<main class="wrap">
   <noscript><p class="notice">Deze pagina heeft JavaScript nodig.</p></noscript>
   <p id="notice" class="notice" role="status"></p>
-  <section id="stats" class="stats" aria-label="Statistieken"></section>
-  <h2>Laatste vragen</h2>
-  <p class="muted">Maximaal 200, nieuwste bovenaan. Alleen in het geheugen van de add-on: een herstart wist ze.</p>
-  <section id="list" aria-label="Laatste vragen"></section>
+  <p id="feedback" role="status"></p>
+  <div id="panel"></div>
+  <section id="requests" hidden>
+    <p class="muted">Maximaal 200 aanvragen per project, nieuwste bovenaan. Alleen in het geheugen tot de herstart.</p>
+    <section id="list" aria-label="Aanvragen"></section>
+  </section>
+  <section id="testing" hidden></section>
+  <details id="figures" class="box">
+    <summary>Statistieken per project</summary>
+    <div class="row">
+      <span id="pick" hidden><label for="client">Project</label> <select id="client"></select></span>
+      <span id="updated" class="muted"></span>
+    </div>
+    <section id="stats" class="stats" aria-label="Statistieken"></section>
+    <p id="authfailed" class="muted"></p>
+  </details>
+  <p class="addr muted">Adres van deze gateway: <strong id="address"></strong> (poort 8099 staat vast)<br><span id="addrhint">Vul dit in als host in de client-add-on.</span></p>
 </main>
-<footer class="bottom"><p id="authfailed" class="muted"></p></footer>
+<dialog id="dialog" aria-labelledby="dialogtitle">
+  <div class="row"><h2 id="dialogtitle"></h2><button id="close" class="outline" type="button">Sluiten</button></div>
+  <div id="editor"></div>
+  <p class="notice" id="problem" role="alert"></p>
+</dialog>
 <script src="./app.js"></script>
 </body>
 </html>

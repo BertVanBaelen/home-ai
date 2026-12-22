@@ -29,6 +29,9 @@ const kindBadRequest = "bad_request"
 // Entry is one call. The text-bearing fields (Fields, AnswerID, AnswerLabel,
 // Options) are empty when the log keeps no text.
 type Entry struct {
+	Feature   string    `json:"feature,omitempty"`
+	Question  string    `json:"question,omitempty"`
+	Reply     string    `json:"reply,omitempty"`
 	At        time.Time `json:"at"`
 	Outcome   string    `json:"outcome"`
 	Model     string    `json:"model"` // provider/model
@@ -100,8 +103,10 @@ func (l *Log) Record(e Entry) {
 			fields[k] = clipRunes(v, logTextRunes)
 		}
 		e.Fields = fields
+		e.Question, e.Reply = clipRunes(e.Question, logTextRunes), clipRunes(e.Reply, logTextRunes)
 	} else {
 		e.Fields, e.AnswerID, e.AnswerLabel, e.Options = nil, "", "", 0
+		e.Question, e.Reply = "", ""
 	}
 
 	l.mu.Lock()

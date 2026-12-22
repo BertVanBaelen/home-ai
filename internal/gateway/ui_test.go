@@ -556,12 +556,11 @@ func TestUIScriptNeverBuildsHTML(t *testing.T) {
 	if !strings.Contains(js, "textContent") {
 		t.Error("app.js does not use textContent")
 	}
-	// Text goes in through textContent and nothing else: the only properties the script
-	// assigns are the text, a class name, the chosen value of the selector and hidden.
+	// Also allow form controls and their built-in validation, never URL or event properties.
 	// (No href, src, on... handler or markup property can be set from data.)
 	for _, m := range regexp.MustCompile(`\.([A-Za-z_]\w*)\s*\+?=[^=>]`).FindAllStringSubmatch(js, -1) {
-		if !slices.Contains([]string{"textContent", "className", "value", "hidden"}, m[1]) {
-			t.Errorf("app.js assigns .%s: only textContent, className, value and hidden may be set", m[1])
+		if !slices.Contains([]string{"textContent", "className", "value", "hidden", "type", "checked", "disabled", "required", "pattern", "maxLength", "min", "max", "placeholder", "autocomplete", "readOnly"}, m[1]) {
+			t.Errorf("app.js assigns unexpected property .%s", m[1])
 		}
 	}
 	// The selector's options and every line are made with createElement (el) and filled with text.
@@ -632,6 +631,67 @@ func TestUIPageNeedsNothingFromOutside(t *testing.T) {
 	}
 	if scripts := regexp.MustCompile(`(?i)<script\b[^>]*>`).FindAllString(html, -1); len(scripts) != 1 || strings.Contains(html, "<script>") {
 		t.Errorf("the page must have exactly one script tag, with a src: %v", scripts)
+	}
+}
+
+func TestUIProjectFlows(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	stub := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			t.Error("bad provider body")
+			return
+		}
+		if req.Model == "first" {
+			close(started)
+			<-finish
+		}
+		io.WriteString(w, completion(req.Model))
+	})
+	cfg := Config{Provider: "custom", BaseURL: stub.BaseURL, Model: "first"}
+	s := projectStore(t, cfg)
+	l := NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now)
+	ui := s.UI(l, testAddress)
+	body := `{"id":"demo","name":"Mijn huis","daily_limit":5,"root":{"kind":"chat","provider":"custom","model":"first"}}`
+	if w := adminPost(ui, "create", s.token, body); w.Code != 200 {
+		t.Fatalf("create: %d", w.Code)
+	}
+	tok := s.token
+	const test = `{"id":"demo","message":"test"}`
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- adminPost(ui, "test", tok, test) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		close(finish)
+		t.Fatal("no model call")
+	}
+	change := adminPost(ui, "update", tok, strings.Replace(body, "first", "second", 1))
+	close(finish)
+	late := <-done
+	if change.Code != 200 || late.Code != 200 || !strings.Contains(late.Body.String(), `"model":"first"`) {
+		t.Fatalf("model change: %d late: %s", change.Code, late.Body)
+	}
+	if w := adminPost(ui, "test", tok, test); w.Code != 403 {
+		t.Fatal("replayed test on a different model")
+	}
+	again, err := OpenProjects(s.path, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	w := adminPost(again.UI(l, testAddress), "test", again.token, test)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"reply":"second"`) {
+		t.Fatalf("wrong route after reload: %s", w.Body)
+	}
+	html, js, css := page(t)
+	for _, label := range []string{"Projecten", "Lokale modellen", "Cloudmodellen", "Testchat", "Aanvragen", "Nieuw project"} {
+		if !strings.Contains(html+js, label) {
+			t.Errorf("missing UI: %s", label)
+		}
+	}
+	if !strings.Contains(css, "#166534") {
+		t.Error("missing green brand")
 	}
 }
 

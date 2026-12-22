@@ -1,7 +1,7 @@
 configuration:
   provider:
     name: Aanbieder
-    description: Welke AI-aanbieder de vragen beantwoordt - gemini, openai of custom (elke OpenAI-compatibele server). Leeg laat de add-on uit staan, en er wordt niets verstuurd.
+    description: Oorspronkelijke aanbieder voor bestaande clients - gemini, openai of custom. Beheer projecten en afzonderlijke modelkeuzes in de Home AI-zijbalk.
   api_key:
     name: API-sleutel
     description: De sleutel van je aanbieder. Verplicht voor gemini en openai; bij custom alleen als je server er een vraagt. Hij blijft alleen in deze add-on.
@@ -32,4 +32,4 @@ configuration:
         description: Standaard uit. Aan - de pagina "Home AI" in de zijbalk toont ook de tekst van de oproepen van deze client en het gekozen antwoord. Die tekst blijft alleen in het geheugen en verdwijnt bij een herstart. Namen van personen in vrije tekst komen erin voor. Herstart de add-on na een wijziging.
       context:
         name: Extra context
-        description: Optioneel, hoogstens 500 tekens. Je eigen woorden, toegevoegd aan de instructie voor deze client - bijvoorbeeld waar de categorieën over gaan. Ze gaan bij elke vraag mee naar de aanbieder, zet er dus geen geheim in.
+        description: Optioneel, hoogstens 500 tekens. Je eigen woorden, toegevoegd aan de instructie voor keuzetaken van deze client. Niet gebruikt in chats. Zet er geen geheim in.

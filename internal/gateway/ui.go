@@ -1,10 +1,20 @@
 package gateway
 
 import (
+	"context"
 	_ "embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
 )
 
 // supervisorAddr is the address Home Assistant's Supervisor connects from when it
@@ -51,17 +61,26 @@ type pageData struct {
 // client is to enter it, without the port, which is fixed at 8099 ("" when it is
 // not known). l must be set.
 func NewUIHandler(logs *Logs, l *Limiter, clients []Client, address string) http.Handler {
-	// A copy, so a later change to the caller's slice cannot change a live handler.
-	clients = append([]Client(nil), clients...)
-	names := make([]string, len(clients))
-	for i, c := range clients {
-		names[i] = c.Name
+	s := &Projects{logs: logs}
+	for _, c := range clients {
+		s.accounts = append(s.accounts, account{client: c, log: logs.For(c.Name)})
 	}
+	return s.UI(l, address)
+}
+
+func (s *Projects) UI(l *Limiter, address string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveBytes("text/html; charset=utf-8", indexHTML))
 	mux.HandleFunc("GET /app.js", serveBytes("text/javascript; charset=utf-8", appJS))
 	mux.HandleFunc("GET /app.css", serveBytes("text/css; charset=utf-8", appCSS))
 	mux.HandleFunc("GET /api/log", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		clients := make([]Client, len(s.accounts))
+		names := make([]string, len(s.accounts))
+		for i, a := range s.accounts {
+			clients[i], names[i] = a.client, a.client.Name
+		}
 		sel, ok := selectClient(clients, r.URL.RawQuery)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown_client"})
@@ -74,16 +93,27 @@ func NewUIHandler(logs *Logs, l *Limiter, clients []Client, address string) http
 			}
 		}
 		used, max := l.Today(sel.Name, sel.DailyLimit)
+		var log *Log
+		if a := s.find(sel.Name); a != nil {
+			log = a.log
+		}
 		writeJSON(w, http.StatusOK, pageData{
-			Address: address, AuthFailed: logs.AuthFailures(), Clients: names, Client: sel.Name, FieldOrder: order,
-			Snapshot: logs.For(sel.Name).Snapshot(used, max),
+			Address: address, AuthFailed: s.logs.AuthFailures(), Clients: names, Client: sel.Name, FieldOrder: order,
+			Snapshot: log.Snapshot(used, max),
 		})
 	})
+	if s.path != "" {
+		mux.HandleFunc("GET /api/state", s.state)
+		mux.HandleFunc("POST /api/{action}", func(w http.ResponseWriter, r *http.Request) {
+			s.manage(w, r, l)
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if host, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || host != supervisorAddr {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+
 		// The log holds what strangers wrote: nothing is cached, nothing runs but our own script.
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -91,6 +121,225 @@ func NewUIHandler(logs *Logs, l *Limiter, clients []Client, address string) http
 		h.Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+type projectView struct {
+	Project
+	Legacy bool     `json:"legacy"`
+	Active *Feature `json:"active,omitempty"`
+}
+
+func (s *Projects) state(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	projects := make([]projectView, 0, len(s.accounts))
+	for _, a := range s.accounts {
+		v := projectView{Project: a.project, Legacy: a.legacy}
+		if a.legacy {
+			v.Active = &a.v1
+		}
+		projects = append(projects, v)
+	}
+	keys := map[string]bool{}
+	for _, name := range []string{"gemini", "openai"} {
+		keys[name] = s.key(s.data, name) != ""
+	}
+	var custom map[string]any
+	if s.cfg.Provider == "custom" {
+		p, _ := s.cfg.Build()
+		custom = map[string]any{"model": p.Model, "external": p.LeavesNetwork}
+	}
+	prs := slices.Sorted(maps.Keys(profiles))
+	writeJSON(w, 200, map[string]any{"token": s.token, "projects": projects, "providers": keys, "custom": custom, "profiles": prs, "local": s.local.list(), "engine": s.local.engineView()})
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	d.DisallowUnknownFields()
+	return d.Decode(v) == nil && d.Decode(&struct{}{}) == io.EOF
+}
+
+func (s *Projects) manage(w http.ResponseWriter, r *http.Request, l *Limiter) {
+	if r.PathValue("action") == "test" {
+		s.testChat(w, r, l)
+		return
+	}
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	if !s.authorized(r) {
+		writeJSON(w, 403, map[string]string{"error": "refresh"})
+		return
+	}
+	result := map[string]string{}
+	var err error
+	switch action := r.PathValue("action"); action {
+	case "plan", "install", "remove", "remove_engine":
+		var req struct {
+			ID      string `json:"id"`
+			Confirm string `json:"confirm"`
+		}
+		if !decodeBody(w, r, &req) || action == "remove" && req.ID == "" || action == "remove_engine" && req.ID != "" {
+			err = errors.New("bad model")
+			break
+		}
+		switch action {
+		case "plan":
+			var p installPlan
+			p, err = s.local.plan(r.Context(), req.ID)
+			if err == nil {
+				writeJSON(w, 200, p)
+				return
+			}
+		case "install":
+			err = s.local.install(req.ID, req.Confirm)
+		default:
+			err = s.removeLocal(req.ID)
+		}
+	case "create", "update":
+		var project Project
+		if !decodeBody(w, r, &project) {
+			err = errors.New("bad project")
+			break
+		}
+		if action == "create" {
+			result["secret"], err = s.create(project)
+		} else {
+			err = s.put(project)
+		}
+	case "secret":
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !decodeBody(w, r, &req) {
+			err = errors.New("bad project")
+			break
+		}
+		result["secret"], err = s.rotate(req.ID)
+	case "provider":
+		var req struct{ Provider, Action, Key string }
+		if !decodeBody(w, r, &req) {
+			err = errors.New("bad provider")
+			break
+		}
+		err = s.changeKey(r.Context(), req.Provider, req.Action, strings.TrimSpace(req.Key))
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "provider"})
+			return
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		code := "not_saved"
+		switch {
+		case errors.Is(err, errEngine):
+			code = "engine"
+		case errors.Is(err, errCurrent):
+			code = "current"
+		case errors.Is(err, errPlan):
+			code = "plan"
+		case errors.Is(err, errBusy):
+			code = "busy"
+		case errors.Is(err, errAssigned):
+			code = "assigned"
+		case errors.Is(err, syscall.ENOSPC):
+			code = "no_space"
+		}
+		writeJSON(w, 400, map[string]string{"error": code})
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (s *Projects) authorized(r *http.Request) bool {
+	return r.Header.Get("Content-Type") == "application/json" && r.Header.Get("X-Home-AI") == s.token && http.NewCrossOriginProtection().Check(r) == nil
+}
+
+func (s *Projects) testChat(w http.ResponseWriter, r *http.Request, l *Limiter) {
+	var req struct {
+		ID      string    `json:"id"`
+		Feature featureID `json:"feature"`
+		Message string    `json:"message"`
+		History []turn    `json:"history"`
+	}
+	if !decodeBody(w, r, &req) || !validMessage(req.Message) || len(req.History) > 3 || slices.ContainsFunc(req.History, func(pair turn) bool {
+		return !validMessage(pair.Message) || len(pair.Reply) > 8192 || strings.TrimSpace(pair.Reply) == ""
+	}) {
+		writeJSON(w, 400, map[string]string{"error": "bad_request"})
+		return
+	}
+	s.mu.RLock()
+	a, ok := s.find(req.ID), s.authorized(r)
+	s.mu.RUnlock()
+	if !ok || a == nil {
+		writeJSON(w, 403, map[string]string{"error": "refresh"})
+		return
+	}
+	f, p := a.resolve(string(req.Feature), "")
+	if p == nil {
+		writeJSON(w, 400, map[string]string{"error": "off"})
+		return
+	}
+	// A test may include a cold local model start; other Ingress actions keep their short deadline.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(75 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeJSON(w, 500, map[string]string{"error": "internal"})
+		return
+	}
+	h := handler{l: l, log: slog.Default()}
+	h.runChat(w, r, a.client, p, f.ID, nil, req.Message, req.History)
+}
+
+func (s *Projects) changeKey(ctx context.Context, name, action, key string) error {
+	if name != "gemini" && name != "openai" {
+		return errors.New("unsupported provider")
+	}
+	switch action {
+	case "check", "save":
+		if action == "check" && key == "" {
+			key = s.key(s.data, name)
+		}
+		if key == "" || len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
+			return errors.New("invalid key")
+		}
+		p, err := Preset(name, key, "check", "")
+		if err != nil {
+			return err
+		}
+		if err = p.checkKey(ctx); err != nil || action == "check" {
+			return err
+		}
+	case "remove":
+		key = ""
+	default:
+		return errors.New("unsupported action")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.data
+	d.Keys = maps.Clone(d.Keys)
+	d.Keys[name] = key
+	return s.publish(d)
+}
+
+func (p Provider) checkKey(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", p.BaseURL+"/models", nil)
+	if err != nil {
+		return errUnreachable
+	}
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	resp, err := p.Client.Do(req)
+	if err != nil {
+		return failure(err)
+	}
+	defer resp.Body.Close()
+	var out struct{ Data []json.RawMessage }
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out) != nil || len(out.Data) == 0 {
+		return errUnreadable
+	}
+	return nil
 }
 
 func serveBytes(contentType string, b []byte) http.HandlerFunc {

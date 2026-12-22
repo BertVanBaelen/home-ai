@@ -49,6 +49,7 @@ type Provider struct {
 	Name, BaseURL, Model, APIKey string
 	LeavesNetwork                bool
 	Client                       *http.Client // nil gets the safe default client
+	local                        *localModels
 }
 
 func newClient() *http.Client {
@@ -131,32 +132,90 @@ func (p Provider) Choose(ctx context.Context, pr Profile, clientContext string, 
 		return "", false, Usage{}, errUnreadable
 	}
 
+	content, u, err := p.complete(ctx, body)
+	if err != nil {
+		return "", false, u, err
+	}
+	var ans struct {
+		Choice string `json:"choice"`
+	}
+	if json.Unmarshal([]byte(content), &ans) != nil {
+		return "", true, u, nil
+	}
+	if ans.Choice == "none" {
+		return "", false, u, nil
+	}
+	for _, id := range ids[:len(ids)-1] {
+		if ans.Choice == id {
+			return id, false, u, nil
+		}
+	}
+	return "", true, u, nil
+}
+
+type turn struct {
+	Message string `json:"message"`
+	Reply   string `json:"reply"`
+}
+
+func (p Provider) chat(ctx context.Context, message string, history []turn) (string, Usage, error) {
+	var messages []map[string]string
+	for _, pair := range history {
+		messages = append(messages, map[string]string{"role": "user", "content": pair.Message}, map[string]string{"role": "assistant", "content": pair.Reply})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": message})
+	body, err := json.Marshal(map[string]any{"model": p.Model, "messages": messages, "max_tokens": 1024})
+	if err != nil {
+		return "", Usage{}, errUnreadable
+	}
+	answer, u, err := p.complete(ctx, body)
+	if err == nil && (strings.TrimSpace(answer) == "" || len(answer) > 8192) {
+		return "", u, errUnreadable
+	}
+	return answer, u, err
+}
+
+func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", false, Usage{}, errUnreachable
+		return "", Usage{}, errUnreachable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
 	client := p.Client
+	if p.local != nil {
+		select {
+		case p.local.lease <- struct{}{}:
+			defer func() { <-p.local.lease }()
+		case <-ctx.Done():
+			return "", Usage{}, failure(ctx.Err())
+		}
+		client, err = p.local.runtime(ctx, p.Model)
+		if err != nil {
+			return "", Usage{}, err
+		}
+	}
 	if client == nil {
 		client = newClient()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", false, Usage{}, failure(err)
+		return "", Usage{}, failure(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", false, Usage{}, fmt.Errorf("provider returned status %d", resp.StatusCode)
+		return "", Usage{}, fmt.Errorf("provider returned status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 	if err != nil {
-		return "", false, Usage{}, failure(err)
+		return "", Usage{}, failure(err)
 	}
 	if len(raw) > maxAnswerBytes {
-		return "", false, Usage{}, errTooLarge
+		return "", Usage{}, errTooLarge
 	}
 
 	// Unknown fields are ignored on purpose: providers add their own.
@@ -172,29 +231,15 @@ func (p Provider) Choose(ctx context.Context, pr Profile, clientContext string, 
 	// without any choice, is an error, so it is retried later instead of stored as
 	// "no answer". Prose or cut-off content inside a choice is a refused answer below.
 	if json.Unmarshal(raw, &out) != nil {
-		return "", false, Usage{}, errUnreadable
+		return "", Usage{}, errUnreadable
 	}
 	// Best effort: a usage object in another shape costs the figure, not the answer.
 	var tokens map[string]json.RawMessage
 	json.Unmarshal(out.Usage, &tokens)
-	u = Usage{In: count(tokens["prompt_tokens"]), Out: count(tokens["completion_tokens"])}
+	u := Usage{In: count(tokens["prompt_tokens"]), Out: count(tokens["completion_tokens"])}
 
 	if len(out.Choices) == 0 {
-		return "", false, u, errUnreadable
+		return "", u, errUnreadable
 	}
-	var ans struct {
-		Choice string `json:"choice"`
-	}
-	if json.Unmarshal([]byte(out.Choices[0].Message.Content), &ans) != nil {
-		return "", true, u, nil
-	}
-	if ans.Choice == "none" {
-		return "", false, u, nil
-	}
-	for _, id := range ids[:len(ids)-1] {
-		if ans.Choice == id {
-			return id, false, u, nil
-		}
-	}
-	return "", true, u, nil
+	return out.Choices[0].Message.Content, u, nil
 }

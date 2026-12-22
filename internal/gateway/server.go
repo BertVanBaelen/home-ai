@@ -3,10 +3,8 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -22,12 +20,10 @@ const (
 )
 
 type handler struct {
-	clients []Client
-	hashes  [][sha256.Size]byte // hashes[i] is the hash of clients[i].Secret
-	p       *Provider           // nil means the add-on is off
-	l       *Limiter
-	log     *slog.Logger
-	logs    *Logs // the request log of each client, for the page; nil keeps none
+	projects *Projects
+	l        *Limiter
+	log      *slog.Logger
+	logs     *Logs // the request log of each client, for the page; nil keeps none
 }
 
 type clientKey struct{}
@@ -44,16 +40,22 @@ type clientKey struct{}
 // once for the gateway (logs.AuthFailures), in no client's log.
 func NewHandler(clients []Client, p *Provider, l *Limiter, log *slog.Logger, logs *Logs) http.Handler {
 	// A copy, so a later change to the caller's slice cannot change a live handler.
-	h := &handler{clients: append([]Client(nil), clients...), p: p, l: l, log: log, logs: logs}
-	for _, c := range h.clients {
-		h.hashes = append(h.hashes, sha256.Sum256([]byte(c.Secret)))
+	s := &Projects{logs: logs}
+	for _, c := range clients {
+		s.accounts = append(s.accounts, account{client: c, hash: sha256.Sum256([]byte(c.Secret)), p: p, legacy: true, log: logs.For(c.Name)})
 	}
+	return s.Handler(l, log)
+}
+
+func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /v1/status", h.authed(h.status))
 	mux.HandleFunc("POST /v1/choose", h.authed(h.choose))
+	mux.HandleFunc("POST /v2/choose", h.authed(h.v2Choose))
+	mux.HandleFunc("POST /v2/chat", h.authed(h.v2Chat))
 	return mux
 }
 
@@ -64,26 +66,29 @@ func NewHandler(clients []Client, p *Provider, l *Limiter, log *slog.Logger, log
 func (h *handler) authed(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		got := sha256.Sum256([]byte(tok))
-		match := -1
-		for i := range h.hashes {
-			match = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare(got[:], h.hashes[i][:]), i, match)
-		}
-		if !ok || tok == "" || match < 0 {
+		a := h.projects.authenticate(tok)
+		if !ok || tok == "" || a == nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			// The caller is nobody's: one gateway-wide number, in no client's log.
 			h.logs.CountAuthFailure()
 			h.send(w, r, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, &h.clients[match])))
+		if !a.legacy && strings.Contains(r.Pattern, " /v1/") {
+			h.send(w, r, 403, "forbidden")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, a)))
 	}
 }
 
 // caller is the client authed put in the context, nil before authentication.
 func caller(r *http.Request) *Client {
-	c, _ := r.Context().Value(clientKey{}).(*Client)
-	return c
+	a, _ := r.Context().Value(clientKey{}).(*account)
+	if a == nil {
+		return nil
+	}
+	return &a.client
 }
 
 // status describes the gateway and the caller only, never another client.
@@ -105,8 +110,11 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 		Kind          Kind   `json:"kind"`
 		Limit         limit  `json:"limit"`
 	}{Contract: 1, Client: c.Name, Profile: c.Profile}
-	if h.p != nil {
-		st.Enabled, st.Provider, st.Model, st.LeavesNetwork, st.Ready = true, h.p.Name, h.p.Model, h.p.LeavesNetwork, true
+	if p := r.Context().Value(clientKey{}).(*account).p; p != nil {
+		st.Enabled, st.Provider, st.Model, st.LeavesNetwork, st.Ready = true, p.Name, p.Model, p.LeavesNetwork, true
+		if p.local != nil {
+			st.Ready = p.local.ready(p.Model)
+		}
 	}
 	pr, _ := LookupProfile(c.Profile)
 	st.Kind = pr.Kind
@@ -115,23 +123,60 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
-	if h.p == nil {
+	a := r.Context().Value(clientKey{}).(*account)
+	if a.p == nil {
 		h.send(w, r, http.StatusServiceUnavailable, "off")
 		return
 	}
+	var req ChooseRequest
+	if !decodeBody(w, r, &req) {
+		a.log.Count(kindBadRequest)
+		h.send(w, r, 400, "bad_request", "options", len(req.Options))
+		return
+	}
+	h.runChoose(w, r, a.p, a.v1.ID, req)
+}
+
+type featureID string
+
+func (id *featureID) UnmarshalJSON(raw []byte) error {
+	var v string
+	if *id != "" || json.Unmarshal(raw, &v) != nil || !clientName.MatchString(v) {
+		return errors.New("invalid feature")
+	}
+	*id = featureID(v)
+	return nil
+}
+
+func (h *handler) v2Choose(w http.ResponseWriter, r *http.Request) {
+	a := r.Context().Value(clientKey{}).(*account)
+	var req struct {
+		Feature featureID `json:"feature"`
+		ChooseRequest
+	}
+	if !decodeBody(w, r, &req) {
+		a.log.Count(kindBadRequest)
+		h.send(w, r, 400, "bad_request")
+		return
+	}
+	f, p := a.resolve(string(req.Feature), KindChoose)
+	if p == nil {
+		h.send(w, r, 403, "forbidden")
+		return
+	}
+	h.runChoose(w, r, p, f.ID, req.ChooseRequest)
+}
+
+func (h *handler) runChoose(w http.ResponseWriter, r *http.Request, p *Provider, feature string, req ChooseRequest) {
+	a := r.Context().Value(clientKey{}).(*account)
 	c := caller(r)
 	pr, ok := LookupProfile(c.Profile)
 	if !ok { // LoadConfig refuses an unknown profile, so only a hand-built client gets here
 		h.send(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	rl := h.logs.For(c.Name)
-	var req ChooseRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	// The second Decode must hit EOF: it refuses a second object and any
-	// padding that pushes the body over the cap.
-	if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || !validChoose(pr, req) {
+	rl := a.log
+	if !validChoose(pr, req) {
 		rl.Count(kindBadRequest)
 		h.send(w, r, http.StatusBadRequest, "bad_request", "options", len(req.Options))
 		return
@@ -139,7 +184,7 @@ func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
 	// From here the fields are what the provider will get (the profile's own, clipped);
 	// the log entry holds the same, and Log.Record decides which of the text it keeps.
 	req.Fields = pr.clipFields(req.Fields)
-	e := Entry{Model: h.p.Name + "/" + h.p.Model, Options: len(req.Options), Fields: req.Fields}
+	e := Entry{Feature: feature, Model: p.Name + "/" + p.Model, Options: len(req.Options), Fields: req.Fields}
 	if err := h.l.Take(c.Name, c.DailyLimit); err != nil {
 		if errors.Is(err, ErrDailyLimit) {
 			e.At, e.Outcome = time.Now(), outDailyLimit
@@ -153,7 +198,7 @@ func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
 	}
 	// The call is counted from here: a rejected or failed answer still used it.
 	e.At = time.Now()
-	choice, rejected, usage, err := h.p.Choose(r.Context(), pr, c.Context, req)
+	choice, rejected, usage, err := p.Choose(r.Context(), pr, c.Context, req)
 	e.Millis, e.TokensIn, e.TokensOut = time.Since(e.At).Milliseconds(), usage.In, usage.Out
 	if err != nil {
 		// The adapter folds a cancelled context into "unreachable", so look at
@@ -189,6 +234,62 @@ func (h *handler) choose(w http.ResponseWriter, r *http.Request) {
 	}
 	rl.Record(e)
 	h.send(w, r, http.StatusOK, ans, "options", len(req.Options))
+}
+
+func (h *handler) v2Chat(w http.ResponseWriter, r *http.Request) {
+	a := r.Context().Value(clientKey{}).(*account)
+	var req struct {
+		Feature featureID `json:"feature"`
+		Message string    `json:"message"`
+	}
+	if !decodeBody(w, r, &req) || !validMessage(req.Message) {
+		a.log.Count(kindBadRequest)
+		h.send(w, r, 400, "bad_request")
+		return
+	}
+	f, p := a.resolve(string(req.Feature), KindChat)
+	if p == nil {
+		h.send(w, r, 403, "forbidden")
+		return
+	}
+	h.runChat(w, r, a.client, p, f.ID, a.log, req.Message, nil)
+}
+
+func validMessage(message string) bool {
+	return len(message) <= 4096 && strings.TrimSpace(message) != ""
+}
+
+func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *Provider, id string, rl *Log, message string, history []turn) {
+	e := Entry{At: time.Now(), Feature: id, Model: p.Name + "/" + p.Model, Question: message}
+	if err := h.l.Take(c.Name, c.DailyLimit); err != nil {
+		if errors.Is(err, ErrDailyLimit) {
+			e.Outcome = outDailyLimit
+			rl.Record(e)
+			h.send(w, r, 429, "daily_limit")
+		} else {
+			h.send(w, r, 500, "internal")
+		}
+		return
+	}
+	e.At = time.Now()
+	reply, u, err := p.chat(r.Context(), message, history)
+	e.Millis, e.TokensIn, e.TokensOut = time.Since(e.At).Milliseconds(), u.In, u.Out
+	if err != nil {
+		e.Outcome = outProviderError
+		if errors.Is(err, errTimeout) {
+			e.Outcome = outTimeout
+		}
+		rl.Record(e)
+		h.send(w, r, 502, "provider", "error", err.Error())
+		return
+	}
+	e.Reply, e.Outcome = reply, outAnswered
+	rl.Record(e)
+	result := map[string]string{"reply": reply}
+	if caller(r) == nil {
+		result["provider"], result["model"], result["feature"] = p.Name, p.Model, id
+	}
+	h.send(w, r, 200, result)
 }
 
 // validChoose holds what the adapter does not check: the shape a caller may send
