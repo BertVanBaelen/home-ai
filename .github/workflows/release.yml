@@ -74,6 +74,16 @@ jobs:
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # Without this key the image can install no local engine, and nothing else fails (0.2.0).
+      # An Ed25519 public key in DER is 44 bytes, so its base64 line has one fixed shape.
+      - name: Require the engine public key
+        if: steps.version.outputs.new == 'true'
+        env:
+          ENGINE_PUBLIC_KEY: ${{ vars.ENGINE_PUBLIC_KEY }}
+        run: |
+          [[ "$ENGINE_PUBLIC_KEY" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] ||
+            { echo "::error::Set the repository variable ENGINE_PUBLIC_KEY to the Ed25519 public key as one base64 line (see README)"; exit 1; }
+
       - if: steps.version.outputs.new == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 

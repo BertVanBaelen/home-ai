@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1
+- Fix: 0.2.0 was built without the key that verifies the local AI engine, so **Lokale AI** reported no trusted engine and no local model could be installed. This version has the key.
+
 ## 0.2.0
 - First version of Home AI, a shared AI add-on for Home Assistant. It started as the `saldo-ai` add-on of BertVanBaelen/Saldo (moved here from commit c7221d0). Projects and features can use Gemini, OpenAI, an OpenAI-compatible server or local AI.
 - The first local model offers a signed llama.cpp engine for this machine only. Confirm the total download in **Lokale modellen**. Manage the shared engine under **Instellingen → Lokale AI**. Existing verified model files can be reused.
