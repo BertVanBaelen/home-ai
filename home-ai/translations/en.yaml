@@ -1,7 +1,7 @@
 configuration:
   provider:
     name: Provider
-    description: Which AI provider answers the questions - gemini, openai or custom (any OpenAI-compatible server). Empty keeps the add-on off, and nothing is sent anywhere.
+    description: Original provider for existing clients - gemini, openai or custom. Manage projects and individual model assignments in the Home AI sidebar.
   api_key:
     name: API key
     description: The key of your provider. Required for gemini and openai; for custom only if your server asks for one. It stays in this add-on only.
@@ -32,4 +32,4 @@ configuration:
         description: Off by default. On - the "Home AI" page in the sidebar also shows the text of this client's calls and the chosen answer. That text stays in memory only and is gone after a restart. Names of people in free text show up in it. Restart the add-on after a change.
       context:
         name: Extra context
-        description: Optional, at most 500 characters. Your own words, added to the instruction for this client - for example what the categories are about. It goes to the provider with every question, so put no secret in it.
+        description: Optional, at most 500 characters. Your own words added to choice instructions, not chat. Put no secret in it.

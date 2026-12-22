@@ -317,7 +317,7 @@ func TestContractGolden(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			var p *Provider
+			cfg := Config{Clients: []Client{{Name: name, Secret: secret, Profile: "saldo-categorise", DailyLimit: perDay}}}
 			if c.State == nil || !c.State.Off {
 				stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
@@ -332,11 +332,7 @@ func TestContractGolden(t *testing.T) {
 					}
 				}))
 				defer stub.Close()
-				pr, err := Preset("custom", testKey, "test-model", stub.URL)
-				if err != nil {
-					t.Fatal(err)
-				}
-				p = &pr
+				cfg.Provider, cfg.APIKey, cfg.Model, cfg.BaseURL = "custom", testKey, "test-model", stub.URL
 			}
 
 			now := func() time.Time { return time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC) }
@@ -353,8 +349,9 @@ func TestContractGolden(t *testing.T) {
 				}
 			}
 			limiter := NewLimiter(limitPath, now)
-			clients := []Client{{Name: name, Secret: secret, Profile: "saldo-categorise", DailyLimit: perDay}}
-			h := NewHandler(clients, p, limiter, slog.New(slog.NewTextHandler(io.Discard, nil)), NewLogs(LogSize, []LogSpec{{Name: name}}))
+			projects := projectStore(t, cfg)
+			defer projects.Close()
+			h := projects.Handler(limiter, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 			body := c.RawRequest
 			if body == "" && len(c.Request) > 0 && string(c.Request) != "null" {

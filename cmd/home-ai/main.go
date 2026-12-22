@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -128,18 +129,21 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 	if err != nil {
 		return err
 	}
+	projects, err := gateway.OpenProjects(filepath.Join(filepath.Dir(limitPath), "projects.json"), cfg)
+	if err != nil {
+		return err
+	}
+	defer projects.Close()
 	if p == nil {
-		log.Info("home-ai is off: no provider is chosen in the options", "version", version, "addr", ln.Addr().String())
+		log.Info("home-ai starting without a legacy provider", "version", version, "addr", ln.Addr().String())
 	} else {
 		log.Info("home-ai starting", "version", version, "addr", ln.Addr().String(), "provider", p.Name, "model", p.Model,
 			"leaves_network", p.LeavesNetwork, "clients", len(cfg.Clients))
-		if len(cfg.Clients) == 0 {
+		if projects.Count() == 0 {
 			log.Warn("no clients are configured: nobody can call the gateway")
 		}
 	}
-	specs := make([]gateway.LogSpec, len(cfg.Clients))
-	for i, c := range cfg.Clients {
-		specs[i] = gateway.LogSpec{Name: c.Name, ShowText: c.ShowRequests}
+	for _, c := range cfg.Clients {
 		log.Info("client", "name", c.Name, "profile", c.Profile, "daily_limit", c.DailyLimit, "show_requests", c.ShowRequests)
 	}
 	log.Info("request page", "addr", ingressLn.Addr().String())
@@ -153,14 +157,13 @@ func run(ctx context.Context, ln, ingressLn net.Listener, optionsPath, limitPath
 	}
 
 	limiter := gateway.NewLimiter(limitPath, time.Now)
-	requests := gateway.NewLogs(gateway.LogSize, specs) // shared: the API writes them, the page reads them
 	servers := []struct {
 		srv *http.Server
 		ln  net.Listener
 	}{
 		// A choose call waits up to 60 s for the provider.
-		{newServer(gateway.NewHandler(cfg.Clients, p, limiter, log, requests), 90*time.Second, log), ln},
-		{newServer(gateway.NewUIHandler(requests, limiter, cfg.Clients, address), 10*time.Second, log), ingressLn},
+		{newServer(projects.Handler(limiter, log), 90*time.Second, log), ln},
+		{newServer(projects.UI(limiter, address), 10*time.Second, log), ingressLn},
 	}
 	errc := make(chan error, len(servers))
 	for _, s := range servers {

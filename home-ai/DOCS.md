@@ -1,14 +1,24 @@
 # Home AI
 
-Home AI is a shared AI add-on for Home Assistant. Other add-ons (its **clients**) ask it small, fixed questions. It asks **one** AI provider that **you** choose (Gemini, OpenAI or any OpenAI-compatible server), checks the answer itself and hands it back. The provider key lives in this add-on only, so no client add-on ever holds it. Today the only client is Saldo, which asks for a category suggestion for a counterparty it has not seen before.
+Home AI routes questions from other Home Assistant add-ons to the local or cloud model you assign. Each project has its own secret, request log and daily limit. A fresh install sends nothing. Existing Saldo clients keep working without any setup changes.
 
-It is **off until you choose a provider**, and it answers nobody until you add a client. A fresh install sends nothing anywhere.
+## Projects in the sidebar
+
+Start Home AI and open **Home AI** in the sidebar as an administrator. The management page uses Supervisor Ingress (8100); clients use only port 8099.
+
+- **Cloudmodellen:** enter one API key per provider. Checking or saving it requests the provider's model list without sending a prompt. This does not guarantee access to any particular model. A saved key supersedes the original key for that provider. Removing it disables the provider even after restart, without editing the HA options. Keep existing legacy options valid. Existing `custom` connections remain configured there.
+- **Lokale modellen:** installation explicitly downloads a Qwen2.5 Instruct GGUF from Hugging Face (0.5B, about 491 MB, or 1.5B, about 1.12 GB). Allow extra disk space for the install, the add-on and backups. The file size and SHA-256 are verified before activation and rechecked on restart. Wait for *Geïnstalleerd* before use. Retry a failed installation after checking space and connectivity. Inference uses one CPU llama.cpp worker at a time on a private socket. The first request and model switches can take longer. A local failure never forwards data to the cloud. Remove assignments, including any active v1 assignment, before removing a model or key.
+- **Projecten:** choose *Nieuw project*, set a stable ID, optional display name and daily limit. Choose the provider and model (exact model ID for a remote provider), and a task. Enable application access explicitly. Copy the one-time secret to your client. Generating a replacement invalidates the old one immediately for a sidebar-created project. For an HA client the generator only proposes a replacement: set it in both add-ons yourself.
+- To split a project, give the first assignment a feature ID and add other features as needed. Each needs its own model; the **Zonder functienaam** setting chooses an existing feature, not an extra model. Choose tasks require the application's built-in profile. Chat is a separate, optional permission. A project secret grants every enabled task in that project, so do not share it across applications.
+- **Chat → Aanvragen** shows application calls for the project or one feature. **Testchat** lets an administrator chat directly with the assigned model, even for a choice task. This does not test the choice schema or grant the app chat access. Project tests use the unnamed route. The last three test exchanges may accompany a follow-up; transcripts exist only in that page, separately per project, feature and route. A settings change or restart starts a fresh conversation to prevent sending previous messages to a different destination. Tests count towards the same daily limit but are not in the request log.
+
+**Existing Saldo:** leave `ai_host`, `ai_secret`, profile, `context`, `daily_limit`, `show_requests` and the HA client name unchanged. Sidebar display names do not change identity. After splitting, always keep a v1 choice feature; v2 may default to chat independently. A v1 model change takes effect only after restart. Restart **between syncs**: Saldo caches by provider/model at sync start and may reconsider earlier records when either identifier changes. Do not rename or remove the HA client behind a configured project: the gateway refuses inconsistent settings rather than remapping permissions.
 
 ## Who is responsible for what
 - **You, the installer,** own the provider choice, the key, the model, the list of clients, the `context` text you add to a client and the data your clients send. You accept the provider's terms. Each client add-on tells you what it sends; "What leaves your network" below is the checklist.
-- **This add-on** owns what its code does: it keeps the clients apart (own secret, own limit, own request log), sends the provider only the fields of the client's profile and the options the client offers, together with the profile's fixed instruction and the `context` text you set for that client, checks every answer and never logs a key, a secret or the text of a call. "What the add-on promises" below lists it; the full text is in the [contract](https://github.com/BertVanBaelen/home-ai/blob/main/docs/contract-v1.md).
+- **This add-on** keeps clients apart, validates the route and answer, and never writes keys, secrets or call text to its operational log.
 
-## Installation
+## Installation for v1 clients such as Saldo
 1. Install the client add-on first (for Saldo: Saldo 1.4 or newer).
 2. In this add-on's **Configuration** tab fill in `provider`, `api_key` and `model` (see "Options"). Read "What leaves your network" below before you choose a provider.
 3. Add one entry to `clients` for each client add-on (see "Clients"): a `name`, a `secret` (a long random text of at least 16 characters, different for every client) and the `profile` it asks with (for Saldo, `saldo-categorise`). The list is empty at first. If the tab shows it as a YAML editor instead of rows, write the entries there as a list; both ways save the same thing:
@@ -32,7 +42,7 @@ No port is published: only add-ons on Home Assistant's internal network reach Ho
 
 ## What leaves your network
 Go through it before you choose a provider, and again when you change provider, model, client or address. This is your decision: you pick the provider and you accept its terms.
-1. **What is sent, for every question.** What the client's profile defines (see "Profiles" for the data sheet of each), the options the client offers to choose from, the profile's fixed instruction text and the `context` text you set for that client. Nothing else of the call, nothing of the other clients.
+1. **What is sent.** For choices: the fields of the profile, offered options, fixed instruction and configured client `context`. For application chat: the message only. For tests: the administrator's message and recent test exchanges on that route, never application history. Cloud models receive this data outside your network.
 2. **What is masked.** Home AI does **not** mask: it cuts each text to the profile's length and sends the rest as it got it. Masking is the client's job, and the client documents it (for Saldo, see the data sheet below). A client that does not mask sends its text as it is.
 3. **What is never sent.** Anything outside the list in point 1: no keys, no passwords, no other rows of the client's data. A client's secret never goes to the provider, and no client sees another client's text.
 4. **Names of people cannot be masked.** Free text can hold a name or an address, and it leaves your network as written. Tell the people whose data is involved.
@@ -40,12 +50,12 @@ Go through it before you choose a provider, and again when you change provider, 
 6. **A server on your own network sends nothing out.** With `custom` and a `base_url` on your network, the text stays there. The status a client can read says whether the provider is outside your network, and a good client shows it.
 7. **Each secret equals the client's own option.** Anyone who has a client's secret can ask this add-on questions at your cost, up to that client's `daily_limit` a day.
 8. **Set a `daily_limit` you can live with, for every client.** It is a cost stop: when it is used up, that client waits until tomorrow. There is no total across clients: the sum of the clients' limits is the most the provider can bill you per day.
-9. **Encrypted backups.** The key and the secrets sit in the options that Home Assistant backs up.
+9. **Encrypt backups.** HA options contain legacy secrets and keys. Sidebar provider keys are also stored in private add-on data, not encrypted separately.
 
 ## Options
 | Option | Meaning |
 |---|---|
-| `provider` | `gemini`, `openai` or `custom` (any OpenAI-compatible server). Empty keeps the add-on off. |
+| `provider` | `gemini`, `openai` or `custom` (any OpenAI-compatible server). Empty leaves unconfigured legacy routes off; sidebar assignments are independent. |
 | `api_key` | The key of your provider. Required for `gemini` and `openai`; for `custom` only when your server asks for one. Never written to the log. |
 | `model` | The model name as your provider lists it. Required once a provider is chosen. Give a fixed version, not a moving alias such as `...-latest`: an alias changes the model without telling you. |
 | `base_url` | `custom` only: the address of the server up to and including `/v1`, for example `http://ollama:11434/v1`. `gemini` and `openai` use their own fixed https address and ignore it. |
@@ -83,7 +93,7 @@ Saldo asks which of your budget categories fits a counterparty it has not seen b
 - **Never sent:** the amount, the date, the IBAN of either side, the account, the user, the balance, notes, receipts and any other row.
 - **Cannot be masked:** names of people in a counterparty or a communication.
 
-## What a client must do
+## What a v1 client must do
 The full text is section 9 of the [contract](https://github.com/BertVanBaelen/home-ai/blob/main/docs/contract-v1.md). In short, a client add-on:
 1. **masks** sensitive text before it sends it, because Home AI does not mask;
 2. **sends only the profile's fields**, never keys, passwords or fields "for context";
@@ -92,7 +102,7 @@ The full text is section 9 of the [contract](https://github.com/BertVanBaelen/ho
 5. **stores nothing on 429, 502, 503 or 500** and treats 401 as a setup error;
 6. **documents what leaves it:** its fields, its masking and the kind of provider, so you can decide.
 
-## What the add-on promises
+## What the add-on promises for v1
 The full text is section 10 of the [contract](https://github.com/BertVanBaelen/home-ai/blob/main/docs/contract-v1.md). In short:
 1. **No text of a call on disk or in the log.** The log holds paths, status codes, counts and, for a failure, its kind. Call text exists only in memory, on the request page, for a client whose `show_requests` is on.
 2. **No flow between clients.** Each call stands alone; nothing from one client's calls is used for another, and the status a client reads is about itself only.
@@ -101,15 +111,15 @@ The full text is section 10 of the [contract](https://github.com/BertVanBaelen/h
 5. **Only Home Assistant reaches the request page.**
 
 ## What it keeps and logs
-- **On disk:** only the daily counters (`/data/limit.json`, one per client name): no database, no questions, no answers.
+- **On disk:** daily counters (`/data/limit.json`, one per client ID), sidebar settings, new secret verification hashes and provider keys (`/data/projects.json`), and explicitly installed weights (`/data/models/`). No questions or answers.
 - **In the log** (the **Log** tab): the start lines (provider and model, each client's name, profile and limit, and the hostname), then one line per request with the path, the status, the client's name once it is known and counts, and for a 500 or 502 the kind of failure (see "When something is wrong"); never the key, a secret or any text of a call.
 - **In memory:** the last 200 calls of each client for the request page, and the figures since the add-on started. Their text is kept only for a client whose `show_requests` is on.
 
 ## The request page
-**Home AI** in the Home Assistant sidebar shows what the add-on did. At the top is the add-on's own hostname (the port is always 8099) and a selector of the clients. For the selected client it shows each of its last 200 calls, newest first: the time, the outcome (answer, no option, rejected answer, daily limit reached, provider error, time-out), the model, the tokens in and out when the provider reports them and how long the provider took. Above the list are the figures since the add-on started: questions today against the client's limit, the average and the slowest duration, the tokens, and how often each outcome happened. At the bottom is one gateway-wide count of failed sign-ins, because a wrong or missing secret belongs to no client. The page refreshes itself every 10 seconds while it is open. The page itself is in Dutch.
+**Home AI** shows the hostname below the projects. Open **Statistieken per project** to select a client and see today's count, durations, tokens and outcomes since startup, and the gateway-wide count of failed sign-ins. **Chat → Aanvragen** shows the latest 200 calls per project, newest first, with time, feature, actual model, duration, outcome and available token counts. The log refreshes every 10 seconds.
 
 - **`show_requests` off (default):** a client's cards show no text.
-- **`show_requests` on for a client:** its cards also show the fields exactly as the client sent them (so already masked and cut to the profile's length), how many options were offered and the one the model picked.
+- **`show_requests` on for a client:** its cards also show clipped choice fields, option count and result, or up to 200 characters each of the chat question and answer.
 - **The text lives in memory only, and only while the option is on.** It is never written to disk and never to the log, and it is gone when the add-on restarts or stops.
 - **Only Home Assistant administrators see the page** (`panel_admin`), and the add-on answers nothing on that port except Home Assistant's own Supervisor.
 - **Names of people in free text can appear on it.** With `show_requests` on, a person's name in a client's text shows up on this page. Switch it on to look into a problem, and off again afterwards.

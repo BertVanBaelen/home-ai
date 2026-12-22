@@ -5,7 +5,7 @@
 name: Home AI
 version: "0.1.0-dev"
 slug: home-ai
-description: A shared AI gateway for your add-ons. They ask small questions, the one AI provider you choose answers.
+description: Manage local and cloud AI models per project or feature for your add-ons.
 url: https://github.com/BertVanBaelen/home-ai
 arch:
   - amd64
@@ -16,7 +16,7 @@ startup: application
 boot: auto
 watchdog: http://[HOST]:[PORT:8099]/healthz
 
-# The request page in Home Assistant's sidebar (Ingress, port 8100). Only Home
+# The management page in Home Assistant's sidebar (Ingress, port 8100). Only Home
 # Assistant administrators open it, and the add-on answers only the Supervisor on
 # that port. It shows the last 200 calls, kept in memory.
 ingress: true
@@ -30,8 +30,8 @@ panel_admin: true
 ports:
   8099/tcp: null
 
-# No provider is chosen by default: the add-on is off until you pick one, and
-# nothing is sent anywhere before that. A list of objects cannot be optional in
+# No provider is chosen by default. These options configure legacy clients;
+# new projects are managed in Ingress. A list of objects cannot be optional in
 # the schema, so clients defaults to the empty list (nobody can call yet). New
 # fields of a client entry may only ever be added as optional (with ?): a new
 # required field would block every update of an installed add-on.
