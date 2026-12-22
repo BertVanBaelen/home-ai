@@ -25,8 +25,8 @@ import (
 	"github.com/BertVanBaelen/home-ai/internal/gateway"
 )
 
-// version is set at build time: -ldflags "-X main.version=0.1.0".
-var version = "0.1.0-dev"
+// The release build overrides this default with -ldflags "-X main.version=<version>".
+var version = "0.2.0"
 
 const (
 	listenPort = "8099" // fixed: the page and the log say so, a client adds it to the hostname itself

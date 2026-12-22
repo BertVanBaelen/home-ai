@@ -118,7 +118,7 @@ Also look for sentences that were true while there was one client or one profile
 
 **A6. Add the row to the table in section 7 of `docs/contract-v1.md`** ("Profiles and task kinds"), in the same columns: profile, kind, fields with their caps or values, notes. Change the sentence above the table from "v1 ships one profile" to say it ships these profiles. Contract section 2 allows new profiles inside v1. **Make no other change to the contract and none to `contract/v1/`.**
 
-**A7. Add a line to `home-ai/CHANGELOG.md`** under the newest heading (today `## 0.1.0-dev`): the new profile and the application it is for. Do not rename the heading and do not change the version. Optional and needing no change: the request page shows a new profile's fields under their raw names, because `FIELD_LABELS` in `internal/gateway/ui/app.js` holds Dutch labels for Saldo's three fields only and shows an unknown name as it is.
+**A7. Add a line to `home-ai/CHANGELOG.md`** under the heading for the version in `home-ai/config.yaml`: the new profile and the application it is for. Do not rename the heading and do not change the version. Optional and needing no change: the request page shows a new profile's fields under their raw names, because `FIELD_LABELS` in `internal/gateway/ui/app.js` holds Dutch labels for Saldo's three fields only and shows an unknown name as it is.
 
 **A8. Run everything** from the repository root: `go test ./... -count=1`, `gofmt -l .` (it must list nothing) and `go vet ./...`. CI also runs the tests with `-race`, which needs a C compiler; if you have none, say so in the hand-back.
 
