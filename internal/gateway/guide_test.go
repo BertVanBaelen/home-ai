@@ -2,8 +2,10 @@ package gateway
 
 // This test keeps docs/adding-a-client.md true: a file the guide names must exist,
 // so a move or a rename in the repository fails here instead of misleading the AI
-// that follows the guide. Only inline code (`like this`, outside code fences) is
-// read, and only a token that starts like a path of this repository counts.
+// that follows the guide, and a sample secret it shows must be too short to work,
+// so an unedited paste is refused. For the files only inline code (`like this`,
+// outside code fences) is read, and only a token that starts like a path of this
+// repository counts; the sample secrets are read in fenced blocks too.
 
 import (
 	"os"

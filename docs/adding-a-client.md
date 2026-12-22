@@ -8,7 +8,7 @@ A guide for an AI (or a person) that has to let another application ask Home AI 
 2. **Two repositories are involved.** Home AI is this repository: part 4 (Part A) changes it. The application is a second repository: part 5 (Part B) changes it. If you can reach only one of them, do that half and list the other half under "could not do" in your hand-back (part 7). A checklist line that needs the half you could not do is "not verified" in the hand-back, not a failure of your work.
 3. **If this guide and `docs/contract-v1.md` disagree, the contract wins.** The contract is the wire both sides build against. Never edit the contract or the golden files in `contract/v1/` to make this guide, your profile or your client pass. Tell the owner about the disagreement in your hand-back.
 4. Facts here are checked against the code at the time of writing. If a name, a file or a limit you find in the code differs from this guide, follow the code and say so in your hand-back.
-5. A test (`internal/gateway/guide_test.go`) fails when this guide names a file of this repository that does not exist. It cannot tell you whether the prose is still right: read it with the code beside it.
+5. A test (`internal/gateway/guide_test.go`) fails when this guide names a file of this repository that does not exist, or shows a sample `secret: ` that is 16 characters or longer. It cannot tell you whether the prose is still right: read it with the code beside it.
 
 ## 2. Rules that do not bend
 
@@ -18,7 +18,7 @@ These come from `docs/contract-v1.md` (sections 3, 7, 8 and 9). They are what ke
 2. **One profile belongs to one application.** Give the application its own profile, named after it. Do not point two applications at one profile, and do not reuse another application's profile because its fields happen to fit. One client entry has exactly one profile.
 3. **One task kind exists: `choose`.** The client sends a list of options and gets back the id of one option, or none. `extract` is reserved and not built (contract section 8): do not use it and do not build it.
 4. **The gateway clips, it does not mask.** It cuts each text field to the profile's cap (`MaxRunes`) and sends the rest exactly as it got it. Masking is the client's job (contract section 9). Do not put masking in Home AI.
-5. **An answer that is not one of the offered ids counts as no answer.** The gateway checks this, and the client checks it again.
+5. **An answer that is not one of the offered ids is never used.** The gateway turns such a provider answer into `null`. The client checks again: an id it did not send is treated as a failure and nothing is stored (B3).
 6. **The client sends only what the profile defines**, every field in every call. Nothing "for context".
 7. **No secrets in this repository.** No key, no secret and nothing that looks like one, not even as an example or a test value in a document. The repository is public and CI scans its whole history for secrets (`.github/workflows/ci.yml`). Use placeholders such as `<random text>`. A sample secret in any documentation, yours or the client's, must be **shorter than 16 characters** (`<random text>` has 13), so that an installer who pastes it unedited is refused by Home AI and by Home Assistant instead of getting a working, publicly known secret. `TestAddingAClientGuide` checks this for this guide.
 8. **Home AI stays at its current version.** Do not change `version` in `home-ai/config.yaml`. Releasing is the owner's decision.
@@ -41,13 +41,13 @@ Fill in this worksheet **before you write any code**. Write the answers down (in
 
 ## 4. Part A: the Home AI side
 
-Work in this repository. Do the steps in this order. Steps A2, A3, A5, A6 and A7 are plain text edits that are easy to forget; a test tells you for A2 and A5 only, and each step below says which.
+Work in this repository. Do the steps in this order. Steps A2, A3, A5, A6 and A7 are plain text edits that are easy to forget; a test catches a forgotten A2 or A5, nothing catches A3, A6 or A7. The table at the end of this part and the checklist in part 7 say which steps have no test.
 
 **A1. Add the profile** to the `profiles` map in `internal/gateway/profiles.go`. The key is the profile name. Copy the shape of `saldo-categorise`, which is in that file:
 
 ```go
 "<app>-<task>": {
-	Name: "<app>-<task>", Kind: KindChoose, MaxOptions: 500,
+	Name: "<app>-<task>", Kind: KindChoose, MaxOptions: <smallest number you need>,
 	Fields: []FieldSpec{
 		{Name: "<a text field>", MaxRunes: 200},
 		{Name: "<a fixed-value field>", Enum: []string{"<value one>", "<value two>"}},
@@ -74,7 +74,7 @@ Work in this repository. Do the steps in this order. Steps A2, A3, A5, A6 and A7
 
 *No test tells you.* `TestAddonTranslationsCoverEveryOption` only checks that every option and client field has a name and a description; it does not check that your profile is named. Do it by hand and tick it in the checklist. The tests also read these YAML files with a small reader of their own that accepts things real YAML rejects (see the comment on `addonYAML` in `internal/gateway/packaging_test.go`): when you have finished A2 and A3, run a real YAML parser over `home-ai/config.yaml` and both translations (for example Python's `yaml.safe_load`), or say in the hand-back that you did not.
 
-**A4. Add tests** in `internal/gateway`, in a new `_test.go` file named after the profile, following `internal/gateway/adapter_test.go` and `internal/gateway/choose_test.go`. Their helpers `testProfile`, `testRequest`, `chooseJSON` and `newRig` are bound to `saldo-categorise`: do not change them, write your own request builder. `capture`, `messagesOf`, `pick`, `reply` and `testProvider` are generic: reuse them as they are. `clientsRig` in `internal/gateway/clients_test.go` also works as it is with a client entry for your profile (send calls with the rig's `do` method and your client's own invented secret, as that file's `status` does). The tests sit at two levels. Cover at least:
+**A4. Add tests** in `internal/gateway`, in a new `_test.go` file named after the profile, following `internal/gateway/adapter_test.go` and `internal/gateway/choose_test.go`. Their helpers `testProfile`, `testRequest`, `chooseJSON` and `newRig` are bound to `saldo-categorise`: do not change them, write your own request builder. `capture`, `messagesOf`, `pick`, `reply` and `testProvider` are generic: reuse them as they are. `clientsRig` in `internal/gateway/clients_test.go` also works as it is with a client entry for your profile (give the entry a `DailyLimit`, as `twoClients` in that file does: the default of 300 is applied when the options are loaded, not by the handler, so an entry without one gets 429 on every valid call; send calls with the rig's `do` method and your client's own invented secret, as that file's `status` does). The tests sit at two levels. Cover at least:
 1. **Through the handler (the rig):** a call with an extra field, a missing field, an `Enum` value outside the list or an empty one gets 400 and never reaches the provider (see "direction sideways" and "direction empty" in `TestChooseValidation`). The gateway refuses unknown fields on purpose (contract section 2): never make it drop them silently to get a test to pass.
 2. **At the adapter (`Provider.Choose`, with `capture` and `messagesOf`):** only the profile's fields reach the provider. Hand the adapter a request with an extra field and check it is not in the user message (see the subtest "only the profile's fields are sent" in `TestChooseClipsByRune`).
 3. **At the adapter: a text over its cap is clipped, not refused**, by characters, never in the middle of one (see `TestChooseClipsByRune`).
@@ -103,7 +103,7 @@ Also look for sentences that were true while there was one client or one profile
 | `TestAddonOptionsMatchTheCode`, subtest `profiles` | A2: the name in `home-ai/config.yaml`, or the order is not alphabetical |
 | `TestDocsNameEveryOptionAndProfileField` | A5: the subsection in `home-ai/DOCS.md` |
 | `TestDocsSampleSecretIsRefused` | A5: you added a sample `secret: ` line to `home-ai/DOCS.md` |
-| `TestAddingAClientGuide` | this guide names a file that does not exist (not your doing unless you edited the guide) |
+| `TestAddingAClientGuide` | this guide names a file that does not exist, or shows a sample secret of 16 or more characters (not your doing unless you edited the guide) |
 | your own tests from A4 | A1: the profile does not do what the worksheet says |
 | nothing | A3, A6 and A7 are not guarded by a test: check them by hand |
 
@@ -148,9 +148,9 @@ The client should check the host's shape before it sends anything, because the s
 | 503 | `off` | stores **nothing**; Home AI has no provider chosen; check `/v1/status` |
 | 500 | `internal` | stores **nothing**, retries later |
 
-"Stores nothing" means the client does not record even "asked, no answer": only a 200 with `choice: null` is that. A 400, 401 or 403 is no answer either.
+"Stores nothing" means the client does not record even "asked, no answer": only a 200 with `choice: null` is that. On a 400, 401 or 403 nothing is stored either.
 
-**Retries cost money.** Every call that reaches the provider counts against the client's daily cap, an error included (contract section 6; the gateway counts the call before it asks the provider and does not give it back when the provider fails). A client that retries a 502 at once spends the cap on errors, and the owner pays for each of them. So after a failure the client pauses for minutes, not seconds (advice: five minutes or more), never a tight loop; after a 429 it waits until the next day. The gateway counts per its own local date, so a retry a little after midnight may still get a 429: it then waits again.
+**Retries cost money.** Every call that reaches the provider counts against the client's daily cap, an error included (contract section 6; the gateway counts the call before it asks the provider and does not give it back when the provider fails). A client that retries a 502 at once spends the cap on errors, and may cost the owner money. So after a failure the client pauses for minutes, not seconds (advice: five minutes or more), never a tight loop; after a 429 it waits until the next day. The gateway counts per its own local date, so a retry a little after midnight may still get a 429: it then waits again.
 
 **B5. The six duties** of contract section 9. The client:
 1. **Masks before it sends** everything the application's own privacy rules call sensitive, and says in its own documentation what it masks and what it cannot. Masking comes first; the gateway's clipping is a length cap, not a privacy measure.
@@ -167,7 +167,7 @@ The client should check the host's shape before it sends anything, because the s
 - Digits and `@` come in other forms (full-width, Arabic-Indic): normalise the text first, or say in the client's documentation what you did not cover.
 - The order of the masking rules matters: a rule for IBANs can swallow the next word, and a rule for amounts can mask a barcode together with its currency sign and leave the price in the clear. Run the masking table of B6 against the finished function, not against the design.
 
-**B6. Tests in the client.** At least: masking (a table of invented sensitive samples and what they become, including the cases that cannot be masked); the request has exactly the profile's field names and the `{id, label}` option shape; an answer that is not an offered id becomes "no answer"; each status of B4 is handled as the table says (nothing stored on 429, 502, 503, 500; 401 is a setup error); and the conformance replay of B7.
+**B6. Tests in the client.** At least: masking (a table of invented sensitive samples and what they become, including the cases that cannot be masked); the request has exactly the profile's field names and the `{id, label}` option shape; an id the client did not send is treated as a failure and nothing is stored; each status of B4 is handled as the table says (nothing stored on 429, 502, 503, 500; 401 is a setup error); and the conformance replay of B7.
 
 **B7. Conformance with the golden files.** `contract/v1/` holds one file per case (the format is in `contract/v1/README.md`). Copy all of them into the application's repository, with a note of the contract version (`v1`) and the commit of this repository they come from (when this repository's tree is uncommitted, write "uncommitted" and the date instead), and replay every one against the client: a stub server answers each case's `status` and `response`, and the test checks that the client reads it the way contract section 5 says (`choice` as a string or null, every error code, the status object with unknown fields ignored). Never import Home AI code. Never edit a copied file to make the client pass; a change to a golden file is a change to the contract.
 
