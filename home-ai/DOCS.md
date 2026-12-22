@@ -73,7 +73,7 @@ Home Assistant does not check that names or secrets are unique, nor the characte
 The **Configuration** tab may show `clients` as rows with add and remove buttons or as a YAML editor. Which one depends on your Home Assistant version and has not been verified; both save the same list.
 
 ## Profiles
-A profile is a built-in bundle for one application: the fields a call carries, their length caps and the fixed instruction sent to the provider. A new application means a new profile in a new release of this add-on. That is deliberate: it keeps the add-on from being an open relay to your paid key.
+A profile is a built-in bundle for one application: the fields a call carries, their length caps and the fixed instruction sent to the provider. A new application means a new profile in a new release of this add-on. That is deliberate: it keeps the add-on from being an open relay to your paid key. How a new application is added, on both sides, is written in [the guide for adding a client](https://github.com/BertVanBaelen/home-ai/blob/main/docs/adding-a-client.md), which you can hand to an AI.
 
 ### `saldo-categorise` (Saldo)
 Saldo asks which of your budget categories fits a counterparty it has not seen before. The model picks one category or none, and Saldo shows it as a suggestion you accept or reject.

@@ -116,7 +116,7 @@ v1 ships one profile:
 
 An installer may add a short `context` text to a client entry (at most 500 characters, set in the gateway's options, not by the caller). The gateway adds it to the instruction text as the installer's own words, before the fixed rules. All text from `fields` and `options` is always sent as data, with the instruction that it is never an instruction.
 
-A new application means a new profile, which is a small gateway release. That is deliberate: it keeps the gateway from being an open relay to the owner's paid key.
+A new application means a new profile, which is a small gateway release. That is deliberate: it keeps the gateway from being an open relay to the owner's paid key. [The guide for adding a client](adding-a-client.md) walks through it; where it and this contract differ, this contract stays the authority.
 
 ## 8. `extract` (reserved, a sketch)
 

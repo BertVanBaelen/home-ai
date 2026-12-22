@@ -37,6 +37,7 @@ Good to know: the request page on port 8100 answers only Home Assistant's Superv
 ## Documentation
 - [`home-ai/DOCS.md`](home-ai/DOCS.md): the installer's documentation (options, clients, what leaves your network, troubleshooting).
 - [`docs/contract-v1.md`](docs/contract-v1.md): the wire between a client add-on and Home AI, with its golden files in [`contract/v1/`](contract/v1/). Read it to write a client.
+- [`docs/adding-a-client.md`](docs/adding-a-client.md): how to add another application as a client (hand it to an AI).
 - [`docs/real-server-check.md`](docs/real-server-check.md): what the owner checks on a real server before 0.1.0.
 
 ## License
