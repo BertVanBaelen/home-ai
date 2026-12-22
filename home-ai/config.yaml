@@ -1,9 +1,6 @@
-# Home Assistant add-on definition. The version stays 0.1.0-dev (the release
-# policy's way to merge without releasing) until the owner has checked the
-# add-on on the real server; the release workflow publishes
-# ghcr.io/<owner>/home-ai:<version> for it.
+# The release workflow uses this version as the Home Assistant add-on image tag.
 name: Home AI
-version: "0.1.0-dev"
+version: "0.2.0"
 slug: home-ai
 description: Manage local and cloud AI models per project or feature for your add-ons.
 url: https://github.com/BertVanBaelen/home-ai
