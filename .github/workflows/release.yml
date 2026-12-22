@@ -32,7 +32,8 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A release must also be able to build from scratch if the CI cache was evicted.
+    timeout-minutes: 180
     permissions:
       contents: write
       packages: write
@@ -90,6 +91,7 @@ jobs:
           file: home-ai/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          cache-from: type=gha,scope=home-ai-image
           # A -dev image never takes :latest (the empty second line is dropped by the action).
           tags: |
             ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
