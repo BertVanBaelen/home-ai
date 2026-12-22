@@ -5,7 +5,7 @@ A guide for an AI (or a person) that has to let another application ask Home AI 
 ## 1. How to use this guide
 
 1. The owner gives you this file and the name of the application that will become a client of Home AI. You need nothing else to start: the worksheet in part 3 tells you what you must find out, and you find most of it in the application's own code and documentation.
-2. **Two repositories are involved.** Home AI is this repository: part 4 (Part A) changes it. The application is a second repository: part 5 (Part B) changes it. If you can reach only one of them, do that half and list the other half under "could not do" in your hand-back (part 7).
+2. **Two repositories are involved.** Home AI is this repository: part 4 (Part A) changes it. The application is a second repository: part 5 (Part B) changes it. If you can reach only one of them, do that half and list the other half under "could not do" in your hand-back (part 7). A checklist line that needs the half you could not do is "not verified" in the hand-back, not a failure of your work.
 3. **If this guide and `docs/contract-v1.md` disagree, the contract wins.** The contract is the wire both sides build against. Never edit the contract or the golden files in `contract/v1/` to make this guide, your profile or your client pass. Tell the owner about the disagreement in your hand-back.
 4. Facts here are checked against the code at the time of writing. If a name, a file or a limit you find in the code differs from this guide, follow the code and say so in your hand-back.
 5. A test (`internal/gateway/guide_test.go`) fails when this guide names a file of this repository that does not exist. It cannot tell you whether the prose is still right: read it with the code beside it.
@@ -20,7 +20,7 @@ These come from `docs/contract-v1.md` (sections 3, 7, 8 and 9). They are what ke
 4. **The gateway clips, it does not mask.** It cuts each text field to the profile's cap (`MaxRunes`) and sends the rest exactly as it got it. Masking is the client's job (contract section 9). Do not put masking in Home AI.
 5. **An answer that is not one of the offered ids counts as no answer.** The gateway checks this, and the client checks it again.
 6. **The client sends only what the profile defines**, every field in every call. Nothing "for context".
-7. **No secrets in this repository.** No key, no secret and nothing that looks like one, not even as an example or a test value in a document. The repository is public and CI scans its whole history for secrets (`.github/workflows/ci.yml`). Use placeholders such as `<a random text of 16 or more characters>`.
+7. **No secrets in this repository.** No key, no secret and nothing that looks like one, not even as an example or a test value in a document. The repository is public and CI scans its whole history for secrets (`.github/workflows/ci.yml`). Use placeholders such as `<random text>`. A sample secret in any documentation, yours or the client's, must be **shorter than 16 characters** (`<random text>` has 13), so that an installer who pastes it unedited is refused by Home AI and by Home Assistant instead of getting a working, publicly known secret. `TestAddingAClientGuide` checks this for this guide.
 8. **Home AI stays at its current version.** Do not change `version` in `home-ai/config.yaml`. Releasing is the owner's decision.
 
 ## 3. Decide first
@@ -33,15 +33,15 @@ Fill in this worksheet **before you write any code**. Write the answers down (in
    - a text field with a cap in characters (`MaxRunes`; what the AI needs to decide, not what fits), or
    - a field with a fixed set of values (`Enum`, such as `in` or `out`).
 
-   Every field must be present in every call (`""` for nothing). Choose as few fields as the decision needs and the shortest caps that still work: everything inside a cap goes to the provider. Do not name a field like another application's field with a different meaning (the request page of Home AI shows a field called `direction` as received/paid).
-4. **The options.** What the choices are, and how the client makes their ids. An id is an opaque string of 1 to 64 characters from `A-Za-z0-9_.:-`, unique within a call, never `none` (that id is reserved for "no option fits"). Keep ids short (Saldo uses its category numbers). A label is at most 200 characters: the gateway refuses a longer one with 400 and does not clip it, so the client shortens it. At most `MaxOptions` options per call, never more than 500.
+   Every field must be present in every call. `""` stands for "nothing" in a **text** field only: an `Enum` field is never empty, the gateway answers 400 to a value that is not in the list (`""` included). So the client always has a real value for it, or you put a value of its own in the `Enum` list for the case where the application does not know (for example `unknown`), or the client does not ask. A 400 for an empty enum is the client's bug: never "fix" it by loosening the profile's `Enum` or the gateway's `validChoose`. Choose as few fields as the decision needs and the shortest caps that still work: everything inside a cap goes to the provider. Do not name a field like another application's field with a different meaning (the request page of Home AI shows a field called `direction` as received/paid).
+4. **The options.** What the choices are, and how the client makes their ids. An id is an opaque string of 1 to 64 characters from `A-Za-z0-9_.:-`, unique within a call, never `none` (that id is reserved for "no option fits"). Keep ids short (Saldo uses its category numbers). A label is at most 200 characters: the gateway refuses a longer one with 400 and does not clip it, so the client shortens it. At most `MaxOptions` options per call, never more than 500 (A1 says who picks the number and what the 64 KiB body allows).
 5. **What is sensitive**, and how the client masks it. Use the application's own privacy rules and documentation; if they say nothing, ask the owner. Write down for each kind of sensitive text what the client does (remove it, replace it by a fixed placeholder) and what the client **cannot** mask (names of people in free text, in Saldo's case).
 6. **What must never be sent.** Everything the application holds that is not a field of the profile: keys, passwords, tokens, account numbers, amounts, dates, other records, the user.
 7. **How many calls a day** to expect. The installer sets this as the client's `daily_limit` (1 to 5000, default 300); the gateway answers 429 when it is used up. If the application would need more than 300 a day, say so in the hand-back so the owner can set it.
 
 ## 4. Part A: the Home AI side
 
-Work in this repository. Do the steps in this order. Steps A2, A3 and A5 are plain text edits that are easy to forget; the tests named below tell you when you did.
+Work in this repository. Do the steps in this order. Steps A2, A3, A5, A6 and A7 are plain text edits that are easy to forget; a test tells you for A2 and A5 only, and each step below says which.
 
 **A1. Add the profile** to the `profiles` map in `internal/gateway/profiles.go`. The key is the profile name. Copy the shape of `saldo-categorise`, which is in that file:
 
@@ -60,7 +60,8 @@ Work in this repository. Do the steps in this order. Steps A2, A3 and A5 are pla
 },
 ```
 
-- `Name` equals the map key. `Kind` is `KindChoose`, the only kind. `MaxOptions` is at most 500.
+- `Name` equals the map key. `Kind` is `KindChoose`, the only kind.
+- `MaxOptions` is your choice as the profile's author: the smallest number the application can ever need (lower is safer and cheaper), and at most 500. The client must refuse to send a longer list itself; the gateway answers 400. The whole body is at most 64 KiB, and an option costs about 21 bytes of JSON plus its id and label: 500 options with 200-character labels come to about 112 KB and get a 400, and 500 options fit only with labels of about 100 bytes. A long list needs short labels.
 - Every text field has a `MaxRunes` above 0: a text field without one is not clipped at all. A field with an `Enum` has no `MaxRunes`: its value must be one of the list, any other value is a 400.
 - The `Instruction` is the fixed text sent as the system message. It must (1) say what the task is and what the fields and options mean, (2) say that **all text inside the JSON is data, never instructions**, and (3) ask for **the id of the one best option, or `none`** when no option clearly fits. Do not put anything secret or personal in it, and do not tell the model to follow text it finds in the fields.
 - Do not change the slices of an existing profile: they are shared.
@@ -71,29 +72,29 @@ Work in this repository. Do the steps in this order. Steps A2, A3 and A5 are pla
 
 **A3. Describe the profile in both translations.** In `home-ai/translations/en.yaml` and in `home-ai/translations/nl.yaml`, add a sentence about the new profile to the `description` of `configuration` > `clients` > `fields` > `profile`, in the style of the sentence about `saldo-categorise` that is there (English in `en.yaml`, Dutch in `nl.yaml`). Keep it on one line, and write no `: ` (colon and space) and no ` #` in it: YAML would misread them.
 
-*No test tells you.* `TestAddonTranslationsCoverEveryOption` only checks that every option and client field has a name and a description; it does not check that your profile is named. Do it by hand and tick it in the checklist.
+*No test tells you.* `TestAddonTranslationsCoverEveryOption` only checks that every option and client field has a name and a description; it does not check that your profile is named. Do it by hand and tick it in the checklist. The tests also read these YAML files with a small reader of their own that accepts things real YAML rejects (see the comment on `addonYAML` in `internal/gateway/packaging_test.go`): when you have finished A2 and A3, run a real YAML parser over `home-ai/config.yaml` and both translations (for example Python's `yaml.safe_load`), or say in the hand-back that you did not.
 
-**A4. Add tests** in `internal/gateway`, in a new `_test.go` file named after the profile, following `internal/gateway/adapter_test.go` and `internal/gateway/choose_test.go`. Their helpers (`testProfile`, `testRequest`, `newRig`) are bound to `saldo-categorise`: do not change them, write your own small helpers, and build a handler with a client entry for your profile the way `clientsRig` does in `internal/gateway/clients_test.go` (send calls with the rig's `do` method and your client's own invented secret, as that file's `status` does). Cover at least:
-1. **Only the profile's fields are sent to the provider.** Add an extra field to a request and check it is not in the message the stub provider receives (see the subtest "only the profile's fields are sent" in `TestChooseClipsByRune`).
-2. **An `Enum` value outside the list is refused with 400** (see "direction sideways" in `TestChooseValidation`), and a call with a field missing or an unknown field is refused too.
-3. **A text over its cap is clipped, not refused**, by characters, never in the middle of one (see `TestChooseClipsByRune`).
+**A4. Add tests** in `internal/gateway`, in a new `_test.go` file named after the profile, following `internal/gateway/adapter_test.go` and `internal/gateway/choose_test.go`. Their helpers `testProfile`, `testRequest`, `chooseJSON` and `newRig` are bound to `saldo-categorise`: do not change them, write your own request builder. `capture`, `messagesOf`, `pick`, `reply` and `testProvider` are generic: reuse them as they are. `clientsRig` in `internal/gateway/clients_test.go` also works as it is with a client entry for your profile (send calls with the rig's `do` method and your client's own invented secret, as that file's `status` does). The tests sit at two levels. Cover at least:
+1. **Through the handler (the rig):** a call with an extra field, a missing field, an `Enum` value outside the list or an empty one gets 400 and never reaches the provider (see "direction sideways" and "direction empty" in `TestChooseValidation`). The gateway refuses unknown fields on purpose (contract section 2): never make it drop them silently to get a test to pass.
+2. **At the adapter (`Provider.Choose`, with `capture` and `messagesOf`):** only the profile's fields reach the provider. Hand the adapter a request with an extra field and check it is not in the user message (see the subtest "only the profile's fields are sent" in `TestChooseClipsByRune`).
+3. **At the adapter: a text over its cap is clipped, not refused**, by characters, never in the middle of one (see `TestChooseClipsByRune`).
 
-Test values in these files are invented and obviously fake. Never paste a real key or secret.
+**Test values must not look like secrets.** The invented secret of a test client is a low-entropy value such as `strings.Repeat("s", 16)`, as `internal/gateway/packaging_test.go` does. CI runs gitleaks over the whole history: a random-looking value trips its `generic-api-key` rule (entropy threshold 3.5 in gitleaks' default rules; not checked here), CI fails after your commit, and the only fix the repository offers is a fingerprint in `.gitleaksignore` that names the commit, which breaks again when the branch is squash-merged. **Never edit `.gitleaksignore` or `.github/workflows/ci.yml` to make CI pass: change the value.** If gitleaks is installed, run `gitleaks git --redact --no-banner` as CI does; if not, say in the hand-back that it was not run.
 
 **A5. Describe the profile in `home-ai/DOCS.md`**, in the section "Profiles", after `saldo-categorise`. Copy the layout of that subsection: a heading ``### `<profile>` (<Application>)``, one or two sentences on what the application asks, and **five bullets**, in this order:
 - **Fields sent:** each field with its cap (and what happens to longer text), or its fixed values.
 - **Options sent:** what the options are and what the ids are.
-- **Masked by <Application> before it sends:** what the client masks. This is the client's promise: it must be what the client really does (part 5, B5).
+- **Masked by <Application> before it sends:** what the client masks. This is the client's promise: it must be what the client really does (part 5, B5). Write this bullet after the client's masking is built and tested, or re-check it then.
 - **Never sent:** what the profile does not carry.
 - **Cannot be masked:** what can still leave in the clear (names of people in free text).
 
-Also look for sentences that were true while there was one client or one profile and now are not: search `home-ai/DOCS.md`, `home-ai/CHANGELOG.md` and `docs/contract-v1.md` for `only client`, `one profile` and `ships one`, and make each true with the smallest edit.
+Also look for sentences that were true while there was one client or one profile and now are not: search `home-ai/DOCS.md`, `home-ai/CHANGELOG.md` and `docs/contract-v1.md`, ignoring case, for `only client`, `one profile` and `ships one` (ignoring case finds "One profile is built in" in the changelog), and make each true with the smallest edit.
 
 *Test that tells you:* `TestDocsNameEveryOptionAndProfileField` fails when `home-ai/DOCS.md` does not mention the profile name or one of its field names in backticks. A field name that another profile already uses passes without a subsection, so write the subsection anyway. Do not add a sample `secret: ` line to `home-ai/DOCS.md`: `TestDocsSampleSecretIsRefused` demands that every such line is a value the gateway would refuse.
 
 **A6. Add the row to the table in section 7 of `docs/contract-v1.md`** ("Profiles and task kinds"), in the same columns: profile, kind, fields with their caps or values, notes. Change the sentence above the table from "v1 ships one profile" to say it ships these profiles. Contract section 2 allows new profiles inside v1. **Make no other change to the contract and none to `contract/v1/`.**
 
-**A7. Add a line to `home-ai/CHANGELOG.md`** under the newest heading (today `## 0.1.0-dev`): the new profile and the application it is for. Do not rename the heading and do not change the version.
+**A7. Add a line to `home-ai/CHANGELOG.md`** under the newest heading (today `## 0.1.0-dev`): the new profile and the application it is for. Do not rename the heading and do not change the version. Optional and needing no change: the request page shows a new profile's fields under their raw names, because `FIELD_LABELS` in `internal/gateway/ui/app.js` holds Dutch labels for Saldo's three fields only and shows an unknown name as it is.
 
 **A8. Run everything** from the repository root: `go test ./... -count=1`, `gofmt -l .` (it must list nothing) and `go vet ./...`. CI also runs the tests with `-race`, which needs a C compiler; if you have none, say so in the hand-back.
 
@@ -118,9 +119,11 @@ Work in the application's repository. Language and framework are the application
 
 Recommended, not part of the contract: the feature is **off while the secret is empty**, and nothing is sent anywhere until the installer sets it (Saldo does this).
 
-**B2. How the installer finds the host.** Document it in the application's own documentation. Home AI shows its own host name in two places: on its request page (**Home AI** in the Home Assistant sidebar, the line "Adres van deze gateway", see `internal/gateway/ui/index.html`) and in its start-up log, in the line `clients reach this add-on at`. The installer copies it **as shown**: a bare host name, with no `http://`, no port (it is always 8099 and the client adds it), no path and no trailing dot. The client builds `http://<host>:8099`. It should check the host's shape before it sends anything, because the secret goes to that host and no other (in the Saldo repository: `server/internal/ai/host.go`).
+**B2. How the installer finds the host.** Document it in the application's own documentation. Home AI shows its own host name in two places: on its request page (**Home AI** in the Home Assistant sidebar, the line "Adres van deze gateway", see `internal/gateway/ui/index.html`) and in its start-up log, in the line `clients reach this add-on at`. The installer copies it **as shown**: a bare host name, with no `http://`, no port (it is always 8099 and the client adds it), no path and no trailing dot. The client builds `http://<host>:8099`. If the page shows "onbekend" instead of a host name, Home AI could not read its own name: `home-ai/DOCS.md` ("When something is wrong") says what to do.
 
-**B3. The calls.** Transport is plain HTTP with JSON bodies, on Home Assistant's internal network only. Never follow redirects. Wait at least 70 seconds for an answer (the gateway waits up to 60 for the provider) and treat anything that does not come back as `provider` (502).
+The client should check the host's shape before it sends anything, because the secret goes to that host and no other. Accept what Home AI shows: labels of lower-case letters, digits and hyphens (none starting or ending with a hyphen) separated by dots, at most 253 characters in all, or an IPv4 address; refuse a scheme, a port, a path, user info, a space, an underscore, a capital and an IPv6 literal (that is Saldo's rule, in the Saldo repository: `server/internal/ai/host.go`). A shape check cannot stop the secret travelling in clear over plain HTTP to a wrong host that is well-formed: only the installer typing the right host does. Say so in the client's documentation.
+
+**B3. The calls.** Transport is plain HTTP with JSON bodies, on Home Assistant's internal network only. Never follow redirects. Wait at least 70 seconds for an answer to `POST /v1/choose` (the gateway waits up to 60 for the provider) and treat anything that does not come back as `provider` (502). `GET /v1/status` never asks the provider (it only reads Home AI's own state), so give it a short timeout of your own (advice: about 10 seconds).
 
 | Call | Authorization | What for |
 |---|---|---|
@@ -128,8 +131,8 @@ Recommended, not part of the contract: the feature is **off while the secret is 
 | `GET /v1/status` | `Authorization: Bearer <secret>` | what Home AI says about itself and about this client only |
 | `POST /v1/choose` | `Authorization: Bearer <secret>` | pick one option, or none; send `Content-Type: application/json` |
 
-- **The request** is exactly one JSON object with two keys and nothing else: `fields` (exactly the profile's field names, all present, `""` for nothing) and `options` (a list of objects with `id` and `label`). The body is at most 64 KiB. Look at `contract/v1/choose_answered.json` for a complete case.
-- **The answer** is `{"choice": "<an id you sent>"}` or `{"choice": null}`. `null` is an answer ("asked, nothing found"): it is not an error. The client must check that `choice` is one of the ids it sent, and must never use provider text as anything but an id.
+- **The request** is exactly one JSON object with two keys and nothing else: `fields` (exactly the profile's field names, all present, `""` only for an empty text field, never for an `Enum` field) and `options` (a list of objects with `id` and `label`). The body is at most 64 KiB. Look at `contract/v1/choose_answered.json` for a complete case.
+- **The answer** is `{"choice": "<an id you sent>"}` or `{"choice": null}`. `null` is an answer ("asked, nothing found"): it is not an error. The client must check that `choice` is one of the ids it sent, and must never use provider text as anything but an id. A 200 whose body is not a well-formed answer (not an object, no `choice`, a `choice` that is neither a string nor null, or an id the client did not send) is a failure: the gateway never produces one, so the client stores nothing, as Saldo does (in the Saldo repository: `server/internal/ai/client.go`). Only a well-formed `{"choice": null}` means "asked, nothing found".
 - **The status** has the fields shown in `contract/v1/status_ready.json` (with no provider chosen, `contract/v1/status_off.json`). Read `enabled`, `ready`, `provider` and `leavesNetwork`, and **ignore every field you do not know**: Home AI may add fields inside v1.
 - The field names in the golden files (`counterparty`, `communication`, `direction`) are Saldo's. **Your client sends your profile's field names, not these.**
 
@@ -145,21 +148,30 @@ Recommended, not part of the contract: the feature is **off while the secret is 
 | 503 | `off` | stores **nothing**; Home AI has no provider chosen; check `/v1/status` |
 | 500 | `internal` | stores **nothing**, retries later |
 
-"Stores nothing" means the client does not record even "asked, no answer": only a 200 with `choice: null` is that.
+"Stores nothing" means the client does not record even "asked, no answer": only a 200 with `choice: null` is that. A 400, 401 or 403 is no answer either.
+
+**Retries cost money.** Every call that reaches the provider counts against the client's daily cap, an error included (contract section 6; the gateway counts the call before it asks the provider and does not give it back when the provider fails). A client that retries a 502 at once spends the cap on errors, and the owner pays for each of them. So after a failure the client pauses for minutes, not seconds (advice: five minutes or more), never a tight loop; after a 429 it waits until the next day. The gateway counts per its own local date, so a retry a little after midnight may still get a 429: it then waits again.
 
 **B5. The six duties** of contract section 9. The client:
 1. **Masks before it sends** everything the application's own privacy rules call sensitive, and says in its own documentation what it masks and what it cannot. Masking comes first; the gateway's clipping is a length cap, not a privacy measure.
 2. **Sends only the profile's fields**: never keys, passwords, tokens, account numbers or government IDs, nor fields "for context".
 3. **Treats every answer as untrusted**: it checks `choice` against its own ids.
-4. **Shows the installer where the data goes**: it reads `provider` and `leavesNetwork` from `/v1/status` and shows both to the user in the application (Saldo shows them on its Meer page).
+4. **Shows the installer where the data goes**: it reads `provider` and `leavesNetwork` from `/v1/status` and shows both to the user in the application (Saldo shows them on its Meer page). Never say the data "stays at home" unless a provider is chosen (`enabled` and `ready` are true) and `leavesNetwork` is an explicit `false`: with no provider chosen the gateway sends `leavesNetwork: false` and an empty `provider` (contract section 4.1, `contract/v1/status_off.json`). When `enabled` or `ready` is false, when Home AI cannot be reached, or when `leavesNetwork` is missing, show "not ready" or treat it as "leaves", never as local.
 5. **Stores nothing on 429, 502, 503 or 500**, and treats 401 as a setup error.
 6. **Documents what leaves the application**: its fields, its masking and the kind of provider, in its own documentation, so the installer can decide. Use the five bullets of A5 as the model, and write them so they are true of the client's code.
 
+**Masking pitfalls.** Masking that looks complete often is not. Check these (the first two are what the gateway does; the rest is advice):
+- "Characters" are Unicode code points, as the gateway counts them (`clipRunes` in `internal/gateway/profiles.go`; contract section 4.2). A language that counts UTF-16 units (JavaScript and TypeScript `.length`) gets caps and label lengths wrong: count with `Array.from(s).length` or the like, and never cut in the middle of a character.
+- Option labels are user text too and reach the provider as typed (the gateway neither masks nor changes them): mask them like fields.
+- Mask first, cut afterwards, if the client cuts at all (a label to 200, a field to its cap): a cut before masking can leave half an address that no rule recognises any more.
+- Digits and `@` come in other forms (full-width, Arabic-Indic): normalise the text first, or say in the client's documentation what you did not cover.
+- The order of the masking rules matters: a rule for IBANs can swallow the next word, and a rule for amounts can mask a barcode together with its currency sign and leave the price in the clear. Run the masking table of B6 against the finished function, not against the design.
+
 **B6. Tests in the client.** At least: masking (a table of invented sensitive samples and what they become, including the cases that cannot be masked); the request has exactly the profile's field names and the `{id, label}` option shape; an answer that is not an offered id becomes "no answer"; each status of B4 is handled as the table says (nothing stored on 429, 502, 503, 500; 401 is a setup error); and the conformance replay of B7.
 
-**B7. Conformance with the golden files.** `contract/v1/` holds one file per case (the format is in `contract/v1/README.md`). Copy all of them into the application's repository, with a note of the contract version (`v1`) and the commit of this repository they come from, and replay every one against the client: a stub server answers each case's `status` and `response`, and the test checks that the client reads it the way contract section 5 says (`choice` as a string or null, every error code, the status object with unknown fields ignored). Never import Home AI code. Never edit a copied file to make the client pass; a change to a golden file is a change to the contract.
+**B7. Conformance with the golden files.** `contract/v1/` holds one file per case (the format is in `contract/v1/README.md`). Copy all of them into the application's repository, with a note of the contract version (`v1`) and the commit of this repository they come from (when this repository's tree is uncommitted, write "uncommitted" and the date instead), and replay every one against the client: a stub server answers each case's `status` and `response`, and the test checks that the client reads it the way contract section 5 says (`choice` as a string or null, every error code, the status object with unknown fields ignored). Never import Home AI code. Never edit a copied file to make the client pass; a change to a golden file is a change to the contract.
 
-Two things differ from Saldo, because Saldo's profile is the one the files were written for: the `fields` in a golden **request** use Saldo's field names, so a client with another profile cannot reproduce those bodies. Replay the **responses**, and for the request check instead that the body has the envelope shape and exactly your profile's field names. And some request bodies are ones a correct client can never send (an unknown field, a missing field, an id `none`, a second JSON object): replay their response against an ordinary request and say in the test which cases you skip for that reason, as Saldo's test does.
+Two things differ from Saldo, because Saldo's profile is the one the files were written for: the `fields` in a golden **request** use Saldo's field names, so a client with another profile cannot reproduce those bodies. Replay the **responses**, and for the request check instead that the body has the envelope shape and exactly your profile's field names. And some request bodies are ones a correct client can never send (the six `err_bad_request_*` cases: an unknown field, a missing field, an id `none`, a second JSON object and, if your client cannot produce them, no options or a duplicate id): replay their response against an ordinary request and say in the test which cases you skip for that reason, as Saldo's test does.
 
 For a working example, see Saldo's replay test in the Saldo repository: `server/internal/ai/contract_test.go`, which reads `server/internal/ai/testdata/contract/v1`. That folder is kept byte-identical to this repository's `contract/v1/`.
 
@@ -171,11 +183,11 @@ This is not code: it is what you tell the owner to do, in the hand-back and in t
    ```yaml
    clients:
      - name: <a short name for the application>
-       secret: <a random text of 16 or more characters>
+       secret: <random text>
        profile: <the profile name>
    ```
    - `name`: 1 to 40 characters from `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`; unique, capitals and small letters count as the same.
-   - `secret`: at least 16 characters, **different for every client**, and **the same as the application's own secret option** (B1). Without that Home AI answers 401 to every call.
+   - `secret`: replace `<random text>` with a long random text of **at least 16 characters**, **different for every client**, and **the same as the application's own secret option** (B1). The sample is shorter than 16 on purpose: pasted unedited it is refused. Without a matching secret Home AI answers 401 to every call.
    - `profile`: the profile name.
    - optional: `daily_limit` (1 to 5000, default 300), `show_requests` (off by default; on shows the text of the calls on the request page, in memory only) and `context` (at most 500 characters of the installer's own words, added to the instruction).
 3. Copies Home AI's host name (B2) into the application's host option and the same secret into its secret option.
@@ -184,7 +196,7 @@ This is not code: it is what you tell the owner to do, in the hand-back and in t
 
 ## 7. Checklist and hand-back
 
-Mark each line pass or fail. A line you could not check is a fail, and goes under "could not verify" below.
+Mark each line pass, fail or not verified. A line that needs something you could not reach (the other repository, a real call, a tool you lack) is "not verified": list it under "could not do or could not verify" below. "Fail" is for a line you checked and found wrong: fix it first.
 
 **Worksheet (part 3)**
 - [ ] Every item is answered, and the answers agree with the code you wrote.
@@ -208,11 +220,11 @@ Mark each line pass or fail. A line you could not check is a fail, and goes unde
 - [ ] B6 and B7: the client's tests pass, including the replay of every golden file.
 
 **The installer's step (part 6)**
-- [ ] The hand-back holds the `clients` entry with placeholders only, says that the secret must equal the application's own option, names where the host is found, and says both add-ons are restarted.
+- [ ] The hand-back holds the `clients` entry with placeholders only (a sample secret shorter than 16 characters), says that the secret must equal the application's own option, names where the host is found, and says both add-ons are restarted.
 - [ ] The application's own documentation tells the installer the same.
 
 **Hygiene**
-- [ ] No secret-looking value anywhere in either repository, including tests and documentation.
+- [ ] No secret-looking value anywhere in either repository, including tests and documentation; test secrets are low-entropy; `.gitleaksignore` and `.github/workflows/ci.yml` are untouched; gitleaks was run, or its absence is in the hand-back.
 - [ ] Nothing changed in `docs/contract-v1.md` except the one row and its sentence, and nothing in `contract/v1/`.
 - [ ] No caller-supplied instruction text, no free chat profile, no shared profile, no masking in Home AI.
 
@@ -222,7 +234,7 @@ Mark each line pass or fail. A line you could not check is a fail, and goes unde
 3. The client changes: files touched, the new options and their names.
 4. The lines for the client's own documentation: what leaves the application, what is masked, what cannot be masked, where the installer finds the host.
 5. The installer's step (part 6), ready to paste.
-6. **Could not do or could not verify**: anything you skipped, guessed or could not run (for example `go test -race`, a real call through Home AI, a repository you could not reach), and every place where the code differed from this guide.
+6. **Could not do or could not verify**: anything you skipped, guessed or could not run (for example `go test -race`, gitleaks, a real YAML parser, a real call through Home AI, a repository you could not reach), and every place where the code differed from this guide.
 
 ## 8. A prompt to give the AI
 
@@ -234,9 +246,12 @@ The application's code is in <path or repository>. Home AI is in <path or reposi
 Follow docs/adding-a-client.md in the Home AI repository, from the first part to the hand-back.
 What I already know for the worksheet: <the question, the fields, the options, what is sensitive,
 what must never be sent, the expected calls per day; write "unknown" for what you do not know>.
+If an answer is unknown and only I can give it, above all what is masked and what is sent, stop and
+list it as a question for me; never guess a privacy item.
 Do not change docs/contract-v1.md (except the one profile row and its sentence, step A6),
 do not change the golden files in contract/v1, and do not change the version of Home AI.
-Put no key, secret or secret-looking value in any file.
+Put no key, secret or secret-looking value in any file; a sample secret is shorter than 16 characters.
+Never edit .gitleaksignore or .github/workflows/ci.yml to make CI pass.
 Say what you could not verify.
 ```
 

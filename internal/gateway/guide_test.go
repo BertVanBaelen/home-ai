@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const (
@@ -73,6 +74,29 @@ func TestAddingAClientGuide(t *testing.T) {
 		if len(missing) > 0 {
 			slices.Sort(missing)
 			t.Errorf("the guide names files that do not exist: %v", slices.Compact(missing))
+		}
+	})
+
+	// A sample secret pasted unedited must not work: whatever the guide shows after
+	// "secret: " has to be shorter than the gateway's minimum, or an installer who
+	// copies the block gets a working, publicly known secret (as TestDocsSampleSecretIsRefused
+	// demands of DOCS.md). Fenced blocks count too.
+	t.Run("sample secrets are too short to work", func(t *testing.T) {
+		found := 0
+		for _, line := range strings.Split(guide, "\n") {
+			val, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(line), "- "), "secret: ")
+			if !ok {
+				continue
+			}
+			found++
+			val, _, _ = strings.Cut(val, " #")
+			val = strings.Trim(strings.TrimSpace(val), `"'`)
+			if n := utf8.RuneCountInString(val); n >= minSecretLength {
+				t.Errorf("the sample secret %q has %d characters: an unedited paste would pass the gateway's check (minimum %d)", val, n, minSecretLength)
+			}
+		}
+		if found == 0 {
+			t.Error("the guide has no sample secret (a line starting with `secret: `): the test has nothing to check")
 		}
 	})
 
