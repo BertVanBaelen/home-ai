@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- An application can let the model look things up in its own data while it answers a question. Fill in its address at the project under **MCP-adres van de toepassing**. The application decides per question whose data that is; Home AI only calls it during a question of that application. Every call to the model counts towards the daily limit, up to 5 per question. How to build the application's side is in `docs/mcp-for-apps.md` of the repository. Clear the address before you go back to an older version: it refuses settings it does not know and will not start.
+
 ## 0.2.3
 - The thinking level (**Denkniveau**) and the most tokens per chat answer can be set per cloud model under **Model wijzigen**. Clear both before you go back to an older version: it refuses settings it does not know and will not start.
 - Fix: a longer question to a Gemini 4 model (such as `gemini-4-hydrogen`) timed out or came back empty, because these models think at a high level by default. Home AI now asks them for the low level by default and gives a chat answer more room.

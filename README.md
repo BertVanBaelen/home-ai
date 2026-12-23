@@ -51,6 +51,7 @@ Later engine releases need no app rebuild while the `engine-v1` protocol, Linux 
 - [`home-ai/DOCS.md`](home-ai/DOCS.md): the installer's documentation (options, clients, what leaves your network, troubleshooting).
 - [`docs/contract-v1.md`](docs/contract-v1.md): the wire between a client add-on and Home AI, with its golden files in [`contract/v1/`](contract/v1/). Read it to write a client.
 - [`docs/adding-a-client.md`](docs/adding-a-client.md): v2 projects, choice and chat examples, and how to add a built-in choice profile.
+- [`docs/mcp-for-apps.md`](docs/mcp-for-apps.md): how an application lets the model look things up through its own MCP server, and how it is registered.
 - [`docs/real-server-check.md`](docs/real-server-check.md): what the owner checks on a real Home Assistant server.
 
 ## License

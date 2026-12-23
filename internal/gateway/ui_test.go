@@ -722,9 +722,19 @@ func TestUIPageShape(t *testing.T) {
 		}
 	}
 	// Every outcome the add-on records per client has a Dutch label.
-	for _, outcome := range []string{outAnswered, outNone, outRejected, outDailyLimit, outProviderError, outTimeout, kindBadRequest} {
+	for _, outcome := range []string{outAnswered, outNone, outRejected, outDailyLimit, outProviderError, outTimeout, outMCP, kindBadRequest} {
 		if !strings.Contains(js, outcome) {
 			t.Errorf("app.js has no label for %q", outcome)
+		}
+	}
+	// Who fills in an MCP address has to know where the data goes and who can read along.
+	for _, want := range []string{
+		"Tijdens een vraag haalt Home AI gegevens op bij deze toepassing en stuurt die naar het gekozen model. Bij een cloudmodel verlaten ze je huis.",
+		"Beheerders van Home Assistant kunnen deze vragen en antwoorden lezen, ook die van andere gebruikers van de toepassing.",
+		"mcp_url:", "mcp_address:", "De dagelijkse limiet werd bereikt tijdens deze vraag.",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
 		}
 	}
 	// A 401 belongs to no client: it is no chip of a client's figures.

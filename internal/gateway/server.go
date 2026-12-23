@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -33,8 +34,9 @@ type clientKey struct{}
 // with no clients nobody gets in. A nil p means the add-on is switched off; l
 // must be set. Responses and log lines never hold the key, a secret or any
 // text of a call: the log gets the path, the status code, the client's name, an
-// option count and, for a 500 or 502, the kind of failure (a fixed phrase, see
-// send). logs holds each client's request log behind the Ingress page
+// option count, for a chat with an application's tools the number of model calls
+// and the names of the tools, and, for a 500 or 502, the kind of failure (a fixed
+// phrase, see send). logs holds each client's request log behind the Ingress page
 // (nil: none): every call that reaches the provider step or is refused with 429
 // goes into the caller's log, a 400 is only counted there, and a 401 is counted
 // once for the gateway (logs.AuthFailures), in no client's log.
@@ -236,11 +238,27 @@ func (h *handler) runChoose(w http.ResponseWriter, r *http.Request, p *Provider,
 	h.send(w, r, http.StatusOK, ans, "options", len(req.Options))
 }
 
+// questionToken is what an application sends along so that its own MCP server
+// knows whose question it is. It is a header value later on, hence the strict form.
+type questionToken string
+
+var questionTokenForm = regexp.MustCompile(`^[A-Za-z0-9_-]{20,200}$`)
+
+func (q *questionToken) UnmarshalJSON(raw []byte) error {
+	var v string
+	if *q != "" || json.Unmarshal(raw, &v) != nil || !questionTokenForm.MatchString(v) {
+		return errors.New("invalid token")
+	}
+	*q = questionToken(v)
+	return nil
+}
+
 func (h *handler) v2Chat(w http.ResponseWriter, r *http.Request) {
 	a := r.Context().Value(clientKey{}).(*account)
 	var req struct {
-		Feature featureID `json:"feature"`
-		Message string    `json:"message"`
+		Feature  featureID     `json:"feature"`
+		Message  string        `json:"message"`
+		MCPToken questionToken `json:"mcp_token"`
 	}
 	if !decodeBody(w, r, &req) || !validMessage(req.Message) {
 		a.log.Count(kindBadRequest)
@@ -248,39 +266,72 @@ func (h *handler) v2Chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, p := a.resolve(string(req.Feature), KindChat)
-	if p == nil {
+	if p == nil || req.MCPToken != "" && a.mcp == "" {
 		h.send(w, r, 403, "forbidden")
 		return
 	}
-	h.runChat(w, r, a.client, p, f.ID, a.log, req.Message, nil)
+	var app *mcpClient
+	if req.MCPToken != "" {
+		app = &mcpClient{url: a.mcp, token: string(req.MCPToken), http: newClient()}
+	}
+	h.runChat(w, r, a.client, p, f.ID, a.log, req.Message, nil, app)
 }
 
 func validMessage(message string) bool {
 	return len(message) <= 4096 && strings.TrimSpace(message) != ""
 }
 
-func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *Provider, id string, rl *Log, message string, history []turn) {
+// runChat answers one chat. With app the model may look things up in the
+// application that asks, and history is not used.
+func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *Provider, id string, rl *Log, message string, history []turn, app *mcpClient) {
 	e := Entry{At: time.Now(), Feature: id, Model: p.Name + "/" + p.Model, Question: message}
-	if err := h.l.Take(c.Name, c.DailyLimit); err != nil {
-		if errors.Is(err, ErrDailyLimit) {
-			e.Outcome = outDailyLimit
-			rl.Record(e)
-			h.send(w, r, 429, "daily_limit")
-		} else {
-			h.send(w, r, 500, "internal")
-		}
-		return
+	var refused error // by the daily limit, or because the count could not be saved
+	take := func() error {
+		refused = h.l.Take(c.Name, c.DailyLimit)
+		return refused
 	}
-	e.At = time.Now()
-	reply, u, err := p.chat(r.Context(), message, history)
-	e.Millis, e.TokensIn, e.TokensOut = time.Since(e.At).Milliseconds(), u.In, u.Out
-	if err != nil {
+	var reply string
+	var used toolUse
+	var err error
+	if app != nil {
+		reply, used, err = p.chatWithTools(r.Context(), message, *app, take)
+	} else if err = take(); err == nil {
+		e.At = time.Now()
+		reply, used.Usage, err = p.chat(r.Context(), message, history)
+	}
+	e.TokensIn, e.TokensOut, e.ModelCalls, e.Tools = used.In, used.Out, used.Calls, used.Names
+	if app != nil || refused == nil {
+		e.Millis = time.Since(e.At).Milliseconds()
+	}
+	var attrs []any
+	if app != nil {
+		attrs = []any{"model_calls", used.Calls, "tools", strings.Join(used.Names, ",")}
+	}
+	switch {
+	case errors.Is(refused, ErrDailyLimit):
+		e.Outcome = outDailyLimit
+		rl.Record(e)
+		h.send(w, r, 429, "daily_limit", attrs...)
+		return
+	case refused != nil:
+		h.send(w, r, 500, "internal", attrs...)
+		return
+	case err != nil && app != nil && errors.Is(r.Context().Err(), context.Canceled):
+		// Nothing failed, but the model calls until here count: the log has to show them.
+		h.send(w, r, 499, "stopped", attrs...)
+		return
+	case errors.Is(err, errMCP):
+		e.Outcome = outMCP
+		rl.Record(e)
+		h.send(w, r, 502, "mcp", append(attrs, "error", err.Error())...)
+		return
+	case err != nil:
 		e.Outcome = outProviderError
 		if errors.Is(err, errTimeout) {
 			e.Outcome = outTimeout
 		}
 		rl.Record(e)
-		h.send(w, r, 502, "provider", "error", err.Error())
+		h.send(w, r, 502, "provider", append(attrs, "error", err.Error())...)
 		return
 	}
 	e.Reply, e.Outcome = reply, outAnswered
@@ -289,7 +340,7 @@ func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *P
 	if caller(r) == nil {
 		result["provider"], result["model"], result["feature"] = p.Name, p.Model, id
 	}
-	h.send(w, r, 200, result)
+	h.send(w, r, 200, result, attrs...)
 }
 
 // validChoose holds what the adapter does not check: the shape a caller may send
