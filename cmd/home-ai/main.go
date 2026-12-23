@@ -26,7 +26,7 @@ import (
 )
 
 // The release build overrides this default with -ldflags "-X main.version=<version>".
-var version = "0.2.2"
+var version = "0.2.3"
 
 const (
 	listenPort = "8099" // fixed: the page and the log say so, a client adds it to the hostname itself

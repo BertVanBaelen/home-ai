@@ -48,6 +48,8 @@ type Usage struct{ In, Out *int }
 type Provider struct {
 	Name, BaseURL, Model, APIKey string
 	LeavesNetwork                bool
+	MaxTokens                    int          // cap on a chat answer, thoughts included; 0 is Home AI's own
+	Effort                       string       // how long the model thinks, one of efforts; "" is Home AI's own
 	Client                       *http.Client // nil gets the safe default client
 	local                        *localModels
 }
@@ -108,7 +110,7 @@ func (p Provider) Choose(ctx context.Context, pr Profile, clientContext string, 
 	if enc.Encode(ChooseRequest{Fields: pr.clipFields(r.Fields), Options: r.Options}) != nil {
 		return "", false, Usage{}, errUnreadable
 	}
-	body, err := json.Marshal(map[string]any{
+	body, err := p.encode(map[string]any{
 		"model": p.Model,
 		"messages": []map[string]string{
 			{"role": "system", "content": system},
@@ -164,7 +166,17 @@ func (p Provider) chat(ctx context.Context, message string, history []turn) (str
 		messages = append(messages, map[string]string{"role": "user", "content": pair.Message}, map[string]string{"role": "assistant", "content": pair.Reply})
 	}
 	messages = append(messages, map[string]string{"role": "user", "content": message})
-	body, err := json.Marshal(map[string]any{"model": p.Model, "messages": messages, "max_tokens": 1024})
+	limit, field := p.MaxTokens, "max_tokens"
+	if limit == 0 {
+		limit = 1024
+		if p.gemini4() {
+			limit = 2048 // its thoughts count too, and they alone took over 800 at the low level
+		}
+	}
+	if p.Name == "openai" {
+		field = "max_completion_tokens" // OpenAI's reasoning models refuse max_tokens
+	}
+	body, err := p.encode(map[string]any{"model": p.Model, "messages": messages, field: limit})
 	if err != nil {
 		return "", Usage{}, errUnreadable
 	}
@@ -173,6 +185,21 @@ func (p Provider) chat(ctx context.Context, message string, history []turn) (str
 		return "", u, errUnreadable
 	}
 	return answer, u, err
+}
+
+func (p Provider) gemini4() bool {
+	return p.Name == "gemini" && strings.HasPrefix(strings.TrimPrefix(p.Model, "models/"), "gemini-4")
+}
+
+// encode adds the thinking level. Without a chosen one Gemini 4 gets the low level,
+// to stay inside callTimeout: its own default is high and it cannot stop thinking.
+func (p Provider) encode(body map[string]any) ([]byte, error) {
+	if p.Effort != "" {
+		body["reasoning_effort"] = p.Effort
+	} else if p.gemini4() {
+		body["reasoning_effort"] = "low"
+	}
+	return json.Marshal(body)
 }
 
 func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, error) {

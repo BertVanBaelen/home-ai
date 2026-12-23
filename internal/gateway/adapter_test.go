@@ -520,6 +520,82 @@ func TestChooseCancelledContext(t *testing.T) {
 	}
 }
 
+// Gemini 4 thinks at a high level by default: a long question took 196 s and spent
+// all 1024 tokens on thoughts, and at the low level it still used 967 of them.
+// A level the administrator chose always wins.
+func TestThinkingLevel(t *testing.T) {
+	for _, c := range []struct {
+		provider, model, set string
+		effort               any
+		cap                  float64
+	}{
+		{"gemini", "gemini-4-hydrogen", "", "low", 2048},
+		{"gemini", "models/gemini-4-hydrogen", "", "low", 2048},
+		{"gemini", "gemini-2.5-flash-lite", "", nil, 1024}, // does not think unless asked to
+		{"custom", "gemini-4-hydrogen", "", nil, 1024},     // another server may refuse the field
+		{"gemini", "gemini-4-hydrogen", "high", "high", 2048},
+		{"gemini", "gemini-2.5-flash-lite", "medium", "medium", 1024},
+		{"custom", "m", "low", "low", 1024},
+	} {
+		t.Run(c.provider+"/"+c.model+"/"+c.set, func(t *testing.T) {
+			p, got := capture(t)
+			p.Name, p.Model, p.Effort = c.provider, c.model, c.set
+			if _, _, err := p.chat(t.Context(), "hello", nil); err != nil {
+				t.Fatal(err)
+			}
+			if (*got)["reasoning_effort"] != c.effort || (*got)["max_tokens"] != c.cap {
+				t.Errorf("chat sent effort %v, max_tokens %v; want %v, %v", (*got)["reasoning_effort"], (*got)["max_tokens"], c.effort, c.cap)
+			}
+			clear(*got)
+			if _, _, _, err := p.Choose(t.Context(), testProfile(t), "", testRequest()); err != nil {
+				t.Fatal(err)
+			}
+			if (*got)["reasoning_effort"] != c.effort || (*got)["max_tokens"] != nil {
+				t.Errorf("Choose sent effort %v, max_tokens %v; want %v and no cap", (*got)["reasoning_effort"], (*got)["max_tokens"], c.effort)
+			}
+		})
+	}
+}
+
+func TestChatTokenLimit(t *testing.T) {
+	for _, c := range []struct {
+		provider, model string
+		set             int
+		field           string
+		want            float64
+	}{
+		{"gemini", "gemini-4-hydrogen", 5000, "max_tokens", 5000},
+		{"gemini", "gemini-2.5-flash", 300, "max_tokens", 300},
+		{"custom", "m", 300, "max_tokens", 300},
+		{"openai", "m", 300, "max_completion_tokens", 300}, // OpenAI's reasoning models refuse max_tokens
+		{"openai", "m", 0, "max_completion_tokens", 1024},
+	} {
+		t.Run(c.provider+"/"+c.model, func(t *testing.T) {
+			p, got := capture(t)
+			p.Name, p.Model, p.MaxTokens = c.provider, c.model, c.set
+			if _, _, err := p.chat(t.Context(), "hello", nil); err != nil {
+				t.Fatal(err)
+			}
+			sent := map[string]any{}
+			for _, f := range []string{"max_tokens", "max_completion_tokens"} {
+				if v, ok := (*got)[f]; ok {
+					sent[f] = v
+				}
+			}
+			if len(sent) != 1 || sent[c.field] != c.want {
+				t.Errorf("chat sent %v, want only %s %v", sent, c.field, c.want)
+			}
+			clear(*got)
+			if _, _, _, err := p.Choose(t.Context(), testProfile(t), "", testRequest()); err != nil {
+				t.Fatal(err)
+			}
+			if (*got)["max_tokens"] != nil || (*got)["max_completion_tokens"] != nil {
+				t.Errorf("a choice was capped: %v", *got)
+			}
+		})
+	}
+}
+
 func TestPresets(t *testing.T) {
 	hostPath := func(t *testing.T, p Provider) (string, string) {
 		t.Helper()

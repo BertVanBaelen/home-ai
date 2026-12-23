@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+- The thinking level (**Denkniveau**) and the most tokens per chat answer can be set per cloud model under **Model wijzigen**. Clear both before you go back to an older version: it refuses settings it does not know and will not start.
+- Fix: a longer question to a Gemini 4 model (such as `gemini-4-hydrogen`) timed out or came back empty, because these models think at a high level by default. Home AI now asks them for the low level by default and gives a chat answer more room.
+- Fix: chat with the newer OpenAI models was refused, because they no longer accept the token limit under its old name.
+
 ## 0.2.2
 - The management page has icons, **Cloud** and **Lokaal** tags and explanation boxes, and its labels say what a setting does. The **Chat** button is now **Aanvragen en test**.
 - A model change that waits for a restart now shows what to do, what happens afterwards and how to undo it.
