@@ -1,6 +1,6 @@
 # The release workflow uses this version as the Home Assistant add-on image tag.
 name: Home AI
-version: "0.2.1"
+version: "0.2.2"
 slug: home-ai
 description: Manage local and cloud AI models per project or feature for your add-ons.
 url: https://github.com/BertVanBaelen/home-ai

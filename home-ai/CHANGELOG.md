@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+- The management page has icons, **Cloud** and **Lokaal** tags and explanation boxes, and its labels say what a setting does. The **Chat** button is now **Aanvragen en test**.
+- A model change that waits for a restart now shows what to do, what happens afterwards and how to undo it.
+- Deleting a local model or an API key asks for confirmation first.
+- **Functie toevoegen** on a project with one model adds a second function next to it.
+- A project that an application cannot use yet says so.
+- Saving a cloud model name that the provider does not list shows a warning.
+
 ## 0.2.1
 - Fix: 0.2.0 was built without the key that verifies the local AI engine, so **Lokale AI** reported no trusted engine and no local model could be installed. This version has the key.
 
