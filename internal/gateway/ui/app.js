@@ -630,10 +630,22 @@ function assignment(f, split, legacy, remove, changed) {
   } else box.append(el("legend", "", "Model voor het hele project"));
   const kind = select([["choose", "Kiezen uit een lijst van de toepassing"], ["chat", "Vrij antwoorden (chat)"]], f.kind || (legacy ? "choose" : "chat"));
   kind.disabled = legacy && !split;
+  const tokens = input(f.max_tokens, "number");
+  tokens.min = "1";
+  tokens.max = "65536";
+  const limit = field("Hoogstens tokens per antwoord", tokens, "Een token is een stukje van een woord. Nadenken telt mee. Leeg is de standaard: 1024, of 2048 voor Gemini 4. Antwoorden boven ongeveer 8000 tekens weigert Home AI altijd.");
+  const effort = select([["", "Standaard"], ["minimal", "Minimaal"], ["low", "Laag"], ["medium", "Gemiddeld"], ["high", "Hoog"], ["xhigh", "Extra hoog"]], f.reasoning_effort);
+  const level = field("Denkniveau", effort, "Hoger denkt langer na en kost meer tokens. Home AI wacht hoogstens 60 seconden op een antwoord. Standaard is laag voor Gemini 4; andere modellen kiezen zelf. Niet elk model kent elk niveau: test het na het opslaan.");
+  // Only for a model elsewhere, and only a chat answer has a limit to set.
+  const showTuning = () => {
+    level.hidden = effort.disabled = ["", "local"].includes(provider.value);
+    limit.hidden = tokens.disabled = effort.disabled || kind.value !== "chat";
+  };
   const allowed = check(f.allowed), note = el("small", "notice"), where = el("small");
   kind.addEventListener("change", () => {
     if (allowed.checked) note.textContent = "De toegang staat weer uit. Zet het vinkje opnieuw aan als dat mag.";
     allowed.checked = false;
+    showTuning();
     changed();
   });
   const installed = readyModels();
@@ -659,16 +671,19 @@ function assignment(f, split, legacy, remove, changed) {
     }
     model.required = true;
     holder.replaceChildren(field("Model", model));
+    showTuning();
   }
   provider.addEventListener("change", models);
   models();
-  box.append(block("formgrid", field("Aanbieder", provider), holder), where, field("Wat doet het model?", kind), note,
+  box.append(block("formgrid", field("Aanbieder", provider), holder), where, field("Wat doet het model?", kind), note, block("formgrid", level, limit),
     field("De toepassing mag dit model gebruiken", allowed, legacy
       ? "Alleen voor de nieuwe koppeling (v2). De bestaande koppeling (v1) werkt ook zonder dit vinkje."
       : "Staat dit uit, dan wordt je toepassing geweigerd. Zelf testen kan wel."));
   if (split) box.append(button("Functie verwijderen", remove, "danger"));
   return { box, id, kind, read: () => ({ id: split ? id.value : "", name: name.value.trim(), kind: kind.value,
-    provider: provider.value, model: model.value.trim(), allowed: allowed.checked }) };
+    provider: provider.value, model: model.value.trim(), allowed: allowed.checked,
+    max_tokens: tokens.disabled ? undefined : Number(tokens.value) || undefined,
+    reasoning_effort: effort.disabled ? undefined : effort.value || undefined }) };
 }
 
 function editProject(p, add = false, focusID) {

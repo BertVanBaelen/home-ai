@@ -20,6 +20,12 @@ import (
 
 const KindChat Kind = "chat"
 
+const maxTokenLimit = 65536 // the most Gemini gives in one answer
+
+// efforts are the thinking levels to choose from; "" leaves it to Home AI. Not every
+// model knows every level: the provider refuses one it does not know.
+var efforts = []string{"", "minimal", "low", "medium", "high", "xhigh"}
+
 type Feature struct {
 	ID       string `json:"id"`
 	Name     string `json:"name,omitempty"`
@@ -27,6 +33,9 @@ type Feature struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Allowed  bool   `json:"allowed"`
+	// Chat only: a choice cut off halfway would count as "no answer".
+	MaxTokens int    `json:"max_tokens,omitempty"`
+	Effort    string `json:"reasoning_effort,omitempty"`
 }
 
 // A root assignment never doubles as a fallback for named features.
@@ -153,7 +162,15 @@ func (s *Projects) provider(d settings, f Feature) (*Provider, error) {
 	if f.Provider != "custom" && f.Provider != "openai" && f.Provider != "gemini" {
 		return nil, errors.New("unknown provider")
 	}
-	return c.Build()
+	if f.MaxTokens < 0 || f.MaxTokens > maxTokenLimit || !slices.Contains(efforts, f.Effort) {
+		return nil, errors.New("invalid token limit or thinking level")
+	}
+	p, err := c.Build()
+	if err != nil {
+		return nil, err
+	}
+	p.MaxTokens, p.Effort = f.MaxTokens, f.Effort
+	return p, nil
 }
 
 func (s *Projects) build(d settings) ([]account, error) {
@@ -241,9 +258,10 @@ func (s *Projects) build(d settings) ([]account, error) {
 				return nil, errors.New("a v1 choose route is required")
 			}
 			// Pin only the pair Saldo caches at batch start. New calls already
-			// belong to the chosen v1 feature in the log.
-			if old != nil {
-				v.Provider, v.Model = old.v1.Provider, old.v1.Model
+			// belong to the chosen v1 feature in the log. The old model keeps its own
+			// thinking level: it may not know the one chosen for the new model.
+			if old != nil && (v.Provider != old.v1.Provider || v.Model != old.v1.Model) {
+				v.Provider, v.Model, v.Effort = old.v1.Provider, old.v1.Model, old.v1.Effort
 			}
 			a.v1 = v
 			if v.Provider != "" {

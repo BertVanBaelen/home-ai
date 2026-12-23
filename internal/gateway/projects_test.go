@@ -229,6 +229,64 @@ func TestLegacyProjectRouting(t *testing.T) {
 	}
 }
 
+// The token limit and thinking level set on the page reach the provider, survive a
+// restart and are checked.
+func TestTokensAndThinkingPerModel(t *testing.T) {
+	p, got := capture(t)
+	s := projectStore(t, Config{Provider: "custom", BaseURL: p.BaseURL, Model: "m"})
+	l := NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now)
+	ui := s.UI(l, testAddress)
+	save := func(action, limit string) *httptest.ResponseRecorder {
+		return adminPost(ui, action, s.token, `{"id":"diary","daily_limit":9,"root":{"kind":"chat","provider":"custom","model":"m","allowed":true`+limit+`}}`)
+	}
+	w := save("create", `,"max_tokens":3000,"reasoning_effort":"high"`)
+	var made struct{ Secret string }
+	if json.Unmarshal(w.Body.Bytes(), &made) != nil || w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	ask := func(s *Projects, want float64, effort any) {
+		t.Helper()
+		g := rig{h: s.Handler(l, slog.Default())}
+		clear(*got)
+		if code, body := g.do("POST", "/v2/chat", made.Secret, `{"message":"hello"}`); code != 200 || (*got)["max_tokens"] != want || (*got)["reasoning_effort"] != effort {
+			t.Errorf("chat: %d %s, sent %v; want max_tokens %v, effort %v", code, body, *got, want, effort)
+		}
+	}
+	ask(s, 3000, "high")
+	for _, bad := range []string{`"max_tokens":-1`, `"max_tokens":65537`, `"reasoning_effort":"hoog"`} {
+		if w := save("update", ","+bad); w.Code != 400 {
+			t.Errorf("%s: %d", bad, w.Code)
+		}
+	}
+	restored, err := OpenProjects(s.path, s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask(restored, 3000, "high")
+	if w := save("update", ""); w.Code != 200 {
+		t.Fatalf("clear: %d %s", w.Code, w.Body)
+	}
+	ask(s, 1024, nil)
+}
+
+// The v1 model waits for a restart, so a level chosen for the new model must not reach
+// the old one, which may not know it. A new level for the same model works at once.
+func TestLegacyThinkingLevelFollowsItsModel(t *testing.T) {
+	p, got := capture(t)
+	s := projectStore(t, Config{Provider: "custom", BaseURL: p.BaseURL, Model: "old", Clients: []Client{{
+		Name: "budget", Secret: testSecret, Profile: "saldo-categorise", DailyLimit: 9,
+	}}})
+	g := rig{h: s.Handler(NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now), slog.Default())}
+	for _, c := range []struct{ model, effort string }{{"old", "low"}, {"new", "xhigh"}} {
+		if err := s.put(Project{ID: "budget", Root: &Feature{Kind: KindChoose, Provider: "custom", Model: c.model, Effort: c.effort}}); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := g.choose(chooseJSON(t, nil)); code != 200 || (*got)["model"] != "old" || (*got)["reasoning_effort"] != "low" {
+			t.Errorf("after choosing %s/%s: %d %s, sent %v/%v; want old/low", c.model, c.effort, code, body, (*got)["model"], (*got)["reasoning_effort"])
+		}
+	}
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
