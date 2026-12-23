@@ -15,17 +15,17 @@ const timeFormat = new Intl.DateTimeFormat("nl-BE", {
 // What each outcome is called, how it looks, and what the answer side of a card says.
 const OUTCOMES = {
   answered: { label: "Antwoord", tone: "ok" },
-  none: { label: "Geen optie", tone: "none", answer: "Het model koos geen optie." },
-  rejected: { label: "Afgewezen antwoord", tone: "warn",
+  none: { label: "Niets gekozen", tone: "none", answer: "Het model koos geen optie." },
+  rejected: { label: "Onbruikbaar antwoord", tone: "warn",
     answer: "Het antwoord was geen optie van de lijst en is genegeerd." },
   daily_limit: { label: "Dagelijkse limiet", tone: "warn", answer: "Niet gevraagd: de dagelijkse limiet is bereikt." },
   provider_error: { label: "Fout bij aanbieder", tone: "bad", answer: "De aanbieder gaf geen bruikbaar antwoord." },
-  timeout: { label: "Time-out", tone: "bad", answer: "De aanbieder antwoordde niet op tijd." },
+  timeout: { label: "Te traag", tone: "bad", answer: "De aanbieder antwoordde niet op tijd." },
 };
 // A refused request is counted, never listed. A failed sign-in (401) is no client's:
 // the page shows it once, for the whole gateway, in the footer.
 const COUNTED = {
-  bad_request: { label: "Ongeldige vraag (400)", tone: "warn" },
+  bad_request: { label: "Foute vraag van de toepassing", tone: "warn" },
 };
 // How a field of a request is labelled, by the name the profile gives it (an unknown name is shown as it is).
 const FIELD_LABELS = new Map([["counterparty", "Tegenpartij"], ["communication", "Mededeling"], ["direction", "Richting"]]);
@@ -64,7 +64,7 @@ function renderStats(s) {
     tile("Vragen vandaag", nf.format(s.callsToday) + " / " + nf.format(s.dailyCap), "inclusief testchats"),
     tile("Gemiddelde duur", s.calls ? ms(s.avgMillis) : DASH, nf.format(s.calls) + " vragen sinds de start"),
     tile("Traagste", s.calls ? ms(s.maxMillis) : DASH, "sinds de start"),
-    tile("Tokens", nf.format(s.tokensIn) + " in / " + nf.format(s.tokensOut) + " uit",
+    tile("Tokens (stukjes tekst)", nf.format(s.tokensIn) + " in / " + nf.format(s.tokensOut) + " uit",
       s.noUsage ? nf.format(s.noUsage) + (s.noUsage === 1 ? " antwoord" : " antwoorden") + " zonder tokengegevens" : "sinds de start"),
   ];
   const outcomes = el("div", "tile wide");
@@ -123,7 +123,7 @@ function renderCard(e, showText, order) {
     }
     card.append(qa);
   } else {
-    card.append(el("p", "off", "Tekst staat uit (show_requests)"));
+    card.append(el("p", "off", "Tekst staat uit. Zet het tonen aan bij ‘Bewerken’, of met show_requests voor een project uit Home Assistant."));
   }
 
   const hasTokens = e.tokensIn != null || e.tokensOut != null;
@@ -158,14 +158,15 @@ function render(data) {
   // The sentence in the page says what to do with a hostname; without one it points to the documentation.
   if (!data.address) document.getElementById("addrhint").textContent = "Zie de documentatie, stap 6, voor de hostnaam.";
   document.getElementById("authfailed").textContent =
-    "Mislukte aanmeldingen: " + nf.format(Number(data.authFailed) || 0) + " (alle clients samen, sinds de start)";
+    "Mislukte aanmeldingen: " + nf.format(Number(data.authFailed) || 0) + " (alle toepassingen samen, sinds de start)"
+    + (data.authFailed ? ". Controleer het secret in je toepassing." : "");
   document.getElementById("stats").replaceChildren(...(names.length ? renderStats(data.stats) : []));
   const entries = (data.entries || []).filter(e => !scope || e.feature === scope);
   const order = data.fieldOrder || [];
   document.getElementById("list").replaceChildren(
     ...(entries.length
       ? entries.map((e) => renderCard(e, data.showText, order))
-      : [el("p", "muted", "Nog geen aanvragen sinds de herstart.")]),
+      : [el("p", "muted", "Je toepassing heeft nog niets gevraagd sinds Home AI startte. Testchats staan hier niet bij.")]),
   );
 }
 
@@ -200,17 +201,17 @@ const tabs = ["projects", "local", "cloud", "settings"];
 let state, page = "projects", scope = "", revision = 0;
 const providers = { openai: "OpenAI", gemini: "Google Gemini", local: "Lokaal", custom: "Eigen server" };
 const errors = {
-  refresh: "De instellingen zijn gewijzigd. Vernieuw de pagina en probeer opnieuw.",
-  not_saved: "Niet opgeslagen. Controleer unieke namen en ID’s, de modelkeuze, het profiel en de beschikbare opslag.",
-  provider: "Controleer de sleutel, de verbinding en of de aanbieder nog in gebruik is.",
-  daily_limit: "De daglimiet van dit project is bereikt.",
-  off: "Er is nog geen model beschikbaar.",
+  refresh: "Er is intussen iets gewijzigd of Home AI is herstart. Sluit dit venster of vernieuw de pagina en probeer opnieuw.",
+  not_saved: "Niet opgeslagen. Kijk na of elke naam en ID maar één keer voorkomt en of je overal een model koos. Klopt dat? Controleer dan de vrije opslagruimte.",
+  provider: "De aanbieder accepteert deze sleutel niet of is niet bereikbaar. Controleer de sleutel en je internetverbinding.",
+  daily_limit: "De daglimiet van dit project is bereikt. Morgen kan het weer, of verhoog de limiet bij ‘Bewerken’.",
+  off: "Dit project heeft nog geen model. Kies er een bij ‘Model wijzigen’.",
   bad_request: "Ongeldige invoer of te lang bericht.",
-  engine: "Geen geverifieerde engine gevonden. Controleer de internetverbinding en of er een officiële build beschikbaar is.",
+  engine: "De engine (het programma dat lokale modellen uitvoert) kon niet worden opgehaald. Controleer de internetverbinding en probeer later opnieuw.",
   current: "De nieuwste engine is al geïnstalleerd.",
-  plan: "De installatiegegevens zijn verlopen of gewijzigd. Open het overzicht opnieuw.",
+  plan: "Deze bevestiging is verlopen. Sluit dit venster en klik opnieuw op Installeren of Bijwerken.",
   busy: "Lokale AI is in gebruik. Probeer opnieuw zodra de lopende taak klaar is.",
-  assigned: "Wijzig eerst alle lokale toewijzingen, ook de actieve v1-keuze.",
+  assigned: "Dit wordt nog gebruikt. Kies eerst een ander model bij elk project onder ‘In gebruik door’. Wacht er een wijziging op een herstart, herstart dan ook Home AI.",
   no_space: "Onvoldoende opslagruimte. Maak ruimte vrij en probeer opnieuw.",
 };
 const readyModels = () => state.engine.build ? state.local.filter(m => m.status === "installed") : [];
@@ -220,7 +221,7 @@ const titleOf = item => item.name || item.id;
 const target = f => {
   if (!f?.provider) return "Geen model";
   const kind = f.provider === "local" ? "Lokaal" : f.provider === "custom"
-    ? (state.custom.external ? "Eigen server · extern" : "Eigen netwerk") : "Cloud · " + providers[f.provider];
+    ? (state.custom.external ? "Eigen server via internet" : "Eigen server in je netwerk") : "Cloud · " + providers[f.provider];
   return kind + " · " + f.model;
 };
 
@@ -230,12 +231,48 @@ function block(cls, ...children) {
   return n;
 }
 
-function button(text, action, cls = "outline") {
+// Icons are templates in index.html; the script only copies them.
+const icon = name => byId("icon-" + name).content.firstElementChild.cloneNode(true);
+
+// marked is an element with an icon in front of its text.
+function marked(n, mark) {
+  n.prepend(mark);
+  return n;
+}
+
+// badge shows at a glance whether a question stays at home or leaves it.
+function badge(f) {
+  const away = f.provider === "openai" || f.provider === "gemini" || f.provider === "custom" && state.custom.external;
+  return marked(el("span", "tag" + (away ? " cloud" : ""), away ? "Cloud" : f.provider === "local" ? "Lokaal" : "Eigen server"),
+    icon(away ? "cloud" : "local"));
+}
+
+function button(text, action, cls = "outline", mark) {
   const b = el("button", cls, text);
+  if (mark) b.prepend(mark);
   b.type = "button";
   b.addEventListener("click", action);
   return b;
 }
+
+// info is an explanation box: what something is, or with tone "warn" what to do about it.
+function info(tone, title, ...lines) {
+  return block("info" + (tone ? " " + tone : ""), icon(tone ? "info" : "shield"),
+    block("", el("strong", "", title), ...lines.map(line => typeof line === "string" ? el("p", "", line) : line)));
+}
+
+// steps is a numbered list for an explanation box.
+function steps(...lines) {
+  const list = el("ol");
+  list.append(...lines.map(line => el("li", "", line)));
+  return list;
+}
+
+const availableProviders = () => Object.keys(providers).filter(k =>
+  state.providers[k] || k === "local" && readyModels().length || k === "custom" && state.custom);
+
+const privacy = () => info("", "Lokaal blijft lokaal",
+  "Is een lokaal model niet beschikbaar, dan gaat je vraag nooit automatisch naar de cloud.");
 
 function heading(title, text, ...actions) {
   panel.append(block("row title", block("", el("h1", "", title), el("p", "", text)), ...actions));
@@ -254,7 +291,7 @@ async function post(action, body, token = state.token) {
     body: JSON.stringify(body), cache: "no-store",
   });
   const result = await r.json();
-  if (!r.ok) throw new Error(r.status === 502 ? "Het model kon niet antwoorden. Geen ander model geprobeerd."
+  if (!r.ok) throw new Error(r.status === 502 ? "Het model gaf geen antwoord. Controleer de naam van het model, je sleutel en je tegoed bij de aanbieder. Home AI probeert nooit vanzelf een ander model."
     : errors[result.error] || "De actie is mislukt. Controleer de instellingen.");
   return result;
 }
@@ -265,9 +302,15 @@ async function save(action, body, success, token = state.token) {
   try {
     const result = await post(action, body, token);
     dialog.close();
-    if (result.secret) showSecret(result.secret, action === "secret" && state.projects.find(p => p.id === body.id)?.legacy);
+    const warning = result.unknown
+      ? "Let op: de aanbieder heeft geen model met de naam " + result.unknown + ". Waarschijnlijk een tikfout: verbeter de naam bij ‘Model wijzigen’." : "";
+    if (result.secret) {
+      showSecret(result.secret, action === "secret" && state.projects.find(p => p.id === body.id)?.legacy);
+      byId("problem").textContent = warning;
+    }
     await refresh();
-    byId("feedback").textContent = success;
+    byId("feedback").textContent = warning ? success + " " + warning : success;
+    byId("feedback").className = warning ? "notice" : "";
   } catch (err) {
     message.textContent = err.message;
   }
@@ -277,9 +320,9 @@ function showSecret(secret, legacy) {
   const value = input(secret);
   value.className = "secret";
   value.readOnly = true;
-  showDialog("Projectsecret", el("p", "", legacy
-    ? "Nog niet actief. Stel dit secret zelf in bij beide add-ons en herstart beide."
-    : "Kopieer dit secret nu naar de toepassing. Je ziet het maar één keer."), value,
+  showDialog("Secret voor je toepassing", el("p", "", legacy
+    ? "Dit secret is nog niet actief."
+    : "Je ziet het maar één keer. Kwijt? Maak dan een nieuw via ‘Secret’."), value,
     button("Kopiëren", async () => {
       value.select();
       try {
@@ -288,15 +331,27 @@ function showSecret(secret, legacy) {
       } catch {
         byId("problem").textContent = "Kopieer de geselecteerde tekst handmatig.";
       }
-    }));
+    }, "outline", icon("copy")), info("", legacy ? "Zo maak je het actief" : "Zo koppel je je toepassing", legacy
+      ? steps("Zet in Home Assistant dit secret in de configuratie van Home AI, bij deze client (clients → secret).",
+        "Zet hetzelfde secret in de instellingen van je toepassing.", "Herstart beide add-ons.")
+      : steps("Kopieer het secret.", "Plak het in de instellingen van je toepassing.",
+        "Vul daar als host van Home AI in: " + byId("address").textContent + " (poort 8099).")));
+}
+
+// Nothing is thrown away on a single click.
+function confirmDelete(title, text, label, action, body, success) {
+  const token = state.token;
+  showDialog(title, el("p", "", text), block("tools", button("Annuleren", () => dialog.close()),
+    button(label, () => save(action, body, success, token), "danger")));
 }
 
 function rotate(p) {
   const token = state.token;
-  showDialog("Secret voor " + titleOf(p), el("p", "", p.legacy
-    ? "Genereer een voorstel. Het huidige secret in Home Assistant verandert niet."
-    : "Het vorige secret vervalt direct. Pas daarna de toepassing aan."),
-    button("Nieuw secret genereren", () => save("secret", { id: p.id }, "", token), ""));
+  showDialog("Secret voor " + titleOf(p), el("p", "", "Het secret is het wachtwoord waarmee je toepassing zich bij Home AI aanmeldt."),
+    info("warn", p.legacy ? "Je huidige secret blijft werken" : "Het oude secret stopt meteen met werken", p.legacy
+      ? "Home AI maakt een nieuw secret, maar zet het nog niet actief. Dat doe je zelf in Home Assistant."
+      : "Je toepassing krijgt geen antwoord tot je daar het nieuwe secret invult."),
+    button("Nieuw secret genereren", () => save("secret", { id: p.id }, "", token), "", icon("key")));
 }
 
 function pending(p) {
@@ -304,43 +359,68 @@ function pending(p) {
   return p.legacy && (p.active.provider !== next.provider || p.active.model !== next.model);
 }
 
+// restartBox says what the pinned v1 model means and what to do about it.
+function restartBox(p) {
+  const name = titleOf(p), old = p.active.provider ? target(p.active) : "";
+  return info("warn", "Het nieuwe model wacht op een herstart",
+    (old ? name + " gebruikt nog " + old + "." : name + " krijgt nog geen antwoord.")
+      + " Na een herstart van Home AI wordt dat " + target(route(p, p.v1)) + ". De testchat gebruikt het nieuwe model al.",
+    steps("Wacht tot " + name + " klaar is met synchroniseren, plus een paar minuten.",
+      "Ga in Home Assistant naar Instellingen → Add-ons (of Apps) → Home AI.", "Klik op Herstarten."),
+    "Daarna kan " + name + " openstaande items opnieuw laten beoordelen; dat telt mee voor de daglimiet. De lijst met aanvragen en de statistieken beginnen opnieuw.",
+    "Doe je niets, dan blijft het oude model werken tot de volgende herstart." + (old
+      ? " Toch niet wisselen? Kies bij ‘Model wijzigen’ opnieuw " + old + " en sla op. Herstarten hoeft dan niet." : ""));
+}
+
 function projectCard(p) {
   const card = block("box", block("row",
-    block("tools", el("span", "mark", titleOf(p).slice(0, 2).toUpperCase()),
-      block("", el("h2", "", titleOf(p)), el("small", "", p.id + " · " + p.daily_limit + " per dag" + (p.legacy ? " · HA + v1" : " · v2")))),
-    block("tools", button("Chat", () => openChat(p), "soft"), button("Secret", () => rotate(p)),
-      button("Bewerken", () => editProject(p)))));
+    block("tools", marked(el("span", "mark"), icon("folder")),
+      block("", block("name", el("h2", "", titleOf(p)),
+        el("span", "tag", p.root ? "Eén model" : p.features.length === 1 ? "1 functie" : p.features.length + " functies")),
+        el("small", "", p.id + " · max. " + p.daily_limit + " vragen per dag · ingesteld in " + (p.legacy ? "Home Assistant" : "Home AI")))),
+    block("tools", button("Aanvragen en test", () => openChat(p), "soft", icon("chat")), button("Secret", () => rotate(p), "outline", icon("key")),
+      button("Bewerken", () => editProject(p), "outline", icon("edit")))));
   for (const f of routes(p)) {
-    const label = p.root ? "Projectmodel" : titleOf(f);
-    const row = block("row assignment", block("", el("strong", "", label), el("small", "", target(f)),
-      el("small", "", (f.kind === "chat" ? "Chat" : "Keuze") + (f.allowed ? " · v2 toegestaan" : " · v2 uit")
-        + (f.id && p.default === f.id ? " · Zonder functienaam" : "") + (p.legacy && f.id === (p.v1 || "") ? " · v1" : ""))));
+    const label = p.root ? "Model voor het hele project" : titleOf(f);
+    // A Home Assistant client keeps v1 without this permission; a new project has nothing else.
+    const access = p.legacy ? "nieuwe koppeling (v2) " + (f.allowed ? "aan" : "uit")
+      : f.allowed ? "toepassing heeft toegang" : "geen toegang";
+    const about = block("", marked(el("strong", "name", label), icon(p.root ? "layers" : f.kind === "chat" ? "chat" : "tag")),
+      f.provider ? block("name", badge(f), el("small", "", (providers[f.provider] && !["local", "custom"].includes(f.provider)
+        ? providers[f.provider] + " · " : "") + f.model)) : el("small", "", "Geen model"),
+      el("small", "", (f.kind === "chat" ? "Chat" : "Kiest uit een lijst") + " · " + access
+        + (f.id && p.default === f.id ? " · Standaardfunctie" : "")
+        + (p.legacy && f.id === (p.v1 || "") ? " · gebruikt door de bestaande koppeling (v1)" : "")));
+    if (!p.legacy && !f.allowed) about.append(info("warn", "Nog geen toegang",
+      "Je toepassing kan dit model nog niet gebruiken. Klik op ‘Model wijzigen’ en zet ‘De toepassing mag dit model gebruiken’ aan."));
+    const row = block("row assignment", about);
     const tools = block("tools");
-    if (f.id) tools.append(button("Chat", () => openChat(p, f.id), "soft"));
-    tools.append(button("Model wijzigen", () => editProject(p, false, f.id)));
+    if (f.id) tools.append(button("Aanvragen en test", () => openChat(p, f.id), "soft", icon("chat")));
+    tools.append(button("Model wijzigen", () => editProject(p, false, f.id), "outline", icon("edit")));
     row.append(tools);
     card.append(row);
   }
-  if (pending(p)) card.append(el("p", "notice", "v1 gebruikt nog " + target(p.active) + ". Herstart buiten een synchronisatie om de wijziging toe te passen."));
-  card.append(block("tools", button("+ Functie toevoegen", () => editProject(p, true))));
+  if (pending(p)) card.append(restartBox(p));
+  card.append(block("tools", button("Functie toevoegen", () => editProject(p, true), "outline", icon("plus"))));
   return card;
 }
 
 function projectsPage() {
   heading("Projecten", "Kies per project of functie welk AI-model je gebruikt.",
-    button("+ Nieuw project", () => editProject(), ""));
+    button("Nieuw project", () => editProject(), "", icon("plus")));
   const cards = block("stack", ...state.projects.map(projectCard));
   if (!state.projects.length) cards.append(block("box", el("h2", "", "Nog geen projecten"),
     el("p", "muted", "Installeer een lokaal model of stel een cloudsleutel in. Maak daarna een project voor je toepassing.")));
   const local = readyModels();
   const keys = Object.keys(state.providers).filter(k => state.providers[k]);
   const side = block("stack", block("box", el("h2", "", "Beschikbare modellen"),
-    el("p", "hint", local.length + " lokaal geïnstalleerd"), ...local.map(m => el("small", "", m.id)),
-    block("tools", button("Lokale modellen", () => navigate("local"))),
+    el("p", "hint", local.length + " lokaal geïnstalleerd"), ...local.map(m => marked(el("small", "name", m.id), icon("cube"))),
+    block("tools", button("Lokale modellen", () => navigate("local"), "outline", icon("local"))),
     el("p", "assignment hint", keys.map(k => providers[k]).join(", ") || "Geen cloudsleutels ingesteld"),
-    block("tools", button("Cloudmodellen", () => navigate("cloud")))),
+    block("tools", button("Cloudmodellen", () => navigate("cloud"), "outline", icon("cloud")))),
     block("box", el("h2", "", "Eén secret per project"),
-      el("p", "hint", "Alle functies en tests delen de daglimiet. Toepassingen krijgen alleen toegang tot de taken die je toestaat.")));
+      el("p", "hint", "Een secret is het wachtwoord van je toepassing. Elk project heeft er één, en één daglimiet, ook voor testchats. Deel een secret nooit met een andere toepassing.")),
+    privacy());
   panel.append(block("grid", cards, side));
 }
 
@@ -351,15 +431,18 @@ function uses(provider, model) {
     if (pending(p)) assignments.push(p.active);
     for (const f of assignments) {
       if (f.provider !== provider || (model && f.model !== model)) continue;
-      matches.push(titleOf(p) + (f === p.active ? " · v1 tot herstart" : f.id ? " › " + titleOf(f) : "") + " · " + f.model);
+      matches.push(titleOf(p) + (f === p.active ? " · nog in gebruik tot Home AI herstart" : f.id ? " › " + titleOf(f) : "") + " · " + f.model);
     }
   }
   return matches;
 }
 
-function modelCard(title, status, dep, ...tools) {
-  return block("box", block("row", block("", el("h2", "", title), el("small", "", status)), block("tools", ...tools)),
-    block("assignment", el("strong", "", dep.length ? "In gebruik door" : "Niet in gebruik"), ...dep.map(s => el("small", "", s))));
+function modelCard(mark, title, status, dep, ...tools) {
+  return block("box", block("row", block("tools", marked(el("span", "mark"), mark), block("", el("h2", "", title), el("small", "", status))),
+    block("tools", ...tools)),
+    block("assignment", el("strong", "", dep.length ? "In gebruik door" : "Niet in gebruik"),
+      ...dep.map(s => marked(el("small", "name", s), icon("route"))),
+      ...(dep.length && tools.some(t => t.disabled) ? [el("small", "", "Verwijderen kan pas als geen project dit nog gebruikt.")] : [])));
 }
 
 const mb = bytes => oneDecimal.format(bytes / 1000000) + " MB";
@@ -378,7 +461,7 @@ async function installation(model) {
       tile("Engine voor Linux · " + plan.arch.toUpperCase(), engineName(plan),
         plan.engineSize ? mb(plan.engineSize) + " van GitHub" : "Al geïnstalleerd · wordt hergebruikt"));
     if (model) summary.append(tile("Model", model.id, plan.total === plan.engineSize
-      ? "GGUF al aanwezig · geen nieuwe download" : mb(plan.total - plan.engineSize) + " van Hugging Face"));
+      ? "Modelbestand al aanwezig · geen nieuwe download" : mb(plan.total - plan.engineSize) + " van Hugging Face"));
     else summary.append(el("small", "", "Voor de wissel test Home AI de geïnstalleerde modellen lokaal met een kort testbericht. Je eigen vragen worden niet gebruikt."));
     summary.append(block("row assignment", el("strong", "", "Totale download"), el("strong", "", mb(plan.total))),
       el("small", "", "Home AI controleert de bestanden vóór gebruik. Na de installatie werkt lokale AI zonder internet."));
@@ -395,27 +478,24 @@ async function installation(model) {
 
 function engineNotice() {
   const e = state.engine;
-  if (!e.configured) return el("p", "notice", "Deze Home AI-build heeft geen vertrouwde engine voor dit platform. Cloudmodellen blijven beschikbaar.");
+  if (!e.configured) return el("p", "notice", "Lokale modellen werken niet met deze versie van Home AI op dit toestel. Dit kun je niet zelf oplossen: kijk of er een update van Home AI is. Cloudmodellen werken wel.");
   if (e.busy) return el("p", "hint", "Bezig met downloaden en controleren…");
   if (e.error) return el("p", "notice", (errors[e.error] || "Download, controle of start van de engine mislukt.")
     + (e.build ? " De vorige versie blijft beschikbaar." : " Probeer de installatie opnieuw."));
-  return el("p", "hint", e.build ? "Alle lokale modellen delen deze engine." : "Bij het eerste model installeer je ook de passende engine.");
+  return el("p", "hint", e.build ? "Alle lokale modellen delen deze engine." : "De engine is het programma dat lokale modellen uitvoert. Je installeert hem samen met je eerste model.");
 }
 
 function settingsPage() {
   const e = state.engine, dep = uses("local");
   const saved = state.local.filter(m => m.status === "installed");
   const size = saved.reduce((n, m) => n + m.size, 0);
-  heading("Instellingen", "Beheer de gedeelde engine op deze Home Assistant-machine.");
+  heading("Instellingen", "De engine is het programma dat lokale modellen uitvoert. Hier werk je hem bij of verwijder je hem.");
   const tools = block("tools");
   if (e.build) {
     const update = button("Bijwerken", () => installation());
-    const remove = button("Verwijderen", () => {
-      const token = state.token;
-      showDialog("Engine verwijderen", el("p", "", "Je modelbestanden blijven bewaard. Je kunt ze pas weer gebruiken nadat je de engine opnieuw hebt geïnstalleerd."),
-        block("tools", button("Annuleren", () => dialog.close()),
-          button("Engine verwijderen", () => save("remove_engine", {}, "Engine verwijderd.", token), "danger")));
-    }, "danger");
+    const remove = button("Verwijderen", () => confirmDelete("Engine verwijderen",
+      "Je modelbestanden blijven bewaard. Je kunt ze pas weer gebruiken nadat je de engine opnieuw hebt geïnstalleerd.",
+      "Engine verwijderen", "remove_engine", {}, "Engine verwijderd."), "danger");
     update.disabled = e.busy;
     remove.disabled = e.busy || dep.length > 0;
     tools.append(update, remove);
@@ -423,10 +503,10 @@ function settingsPage() {
   tools.append(button("Lokale modellen", () => navigate("local"), "soft"));
   panel.append(block("box", block("row", block("", el("h2", "", "Lokale AI"), el("small", "", hardware())), tools),
     block("stats assignment", tile("Engine", e.build ? engineName(e) : "Niet geïnstalleerd", mb(e.size)),
-      tile("Modellen", mb(size), saved.length === 1 ? "1 geverifieerd GGUF-bestand" : saved.length + " geverifieerde GGUF-bestanden"),
+      tile("Modellen", mb(size), saved.length === 1 ? "1 gecontroleerd modelbestand" : saved.length + " gecontroleerde modelbestanden"),
       tile("Opslag in gebruik", mb(e.size + size), "Engine en modellen")),
     engineNotice(), ...dep.map(v => el("small", "", v)),
-    el("p", "hint", "Een lopend antwoord wordt nooit onderbroken. Verwijderen kan pas als er geen lokale toewijzingen meer zijn.")));
+    el("p", "hint", "Een lopend antwoord wordt nooit onderbroken. Verwijderen kan pas als geen project nog een lokaal model gebruikt.")));
 }
 
 function localPage() {
@@ -441,19 +521,21 @@ function localPage() {
     const installed = m.status === "installed";
     const tools = [];
     if (!installed || !e.build) {
-      const install = button(installed ? "Engine installeren" : "Installeren", () => installation(m), "");
+      const install = button(installed ? "Engine installeren" : "Installeren", () => installation(m), "", icon("install"));
       install.disabled = !e.configured || e.busy || ["verifying", "installing"].includes(m.status);
       tools.push(install);
     }
     if (installed) {
-      const remove = button("Verwijderen", () => save("remove", { id: m.id }, "Model verwijderd."), "danger");
+      const remove = button("Verwijderen", () => confirmDelete("Model verwijderen",
+        m.id + " (" + mb(m.size) + ") wordt van deze machine gewist. Om het weer te gebruiken moet je het opnieuw downloaden.",
+        "Model verwijderen", "remove", { id: m.id }, "Model verwijderd."), "danger", icon(dep.length ? "lock" : "trash"));
       remove.disabled = e.busy || dep.length > 0;
       tools.push(remove);
     }
     const label = installed && !e.build ? "Model aanwezig · engine ontbreekt" : labels[m.status];
-    list.append(modelCard(m.id, label + " · " + mb(m.size) + " · GGUF", dep, ...tools));
+    list.append(modelCard(icon("cube"), m.id, label + " · " + mb(m.size), dep, ...tools));
   }
-  panel.append(list, el("p", "hint", "llama.cpp laadt één model tegelijk op de CPU. Bij uitval gaan je gegevens nooit automatisch naar de cloud."));
+  panel.append(list, privacy(), el("p", "hint", "De engine (llama.cpp) laadt één model tegelijk op de processor."));
 }
 
 function keyDialog(provider) {
@@ -462,7 +544,7 @@ function keyDialog(provider) {
   key.autocomplete = "new-password";
   key.required = true;
   const form = el("form");
-  form.append(field("API-sleutel", key), el("small", "", "Home AI controleert de sleutel bij de aanbieder en bewaart hem alleen op de server."),
+  form.append(field("API-sleutel", key, "Je maakt een sleutel aan op de website van " + providers[provider] + ". Home AI controleert hem en bewaart hem alleen op deze machine."),
     el("button", "", "Controleren en opslaan"));
   form.addEventListener("submit", ev => {
     ev.preventDefault();
@@ -478,17 +560,22 @@ function cloudPage() {
   const list = block("stack");
   for (const [provider, enabled] of Object.entries(state.providers)) {
     const dep = uses(provider);
-    const tools = [button(enabled ? "Vervangen" : "Sleutel instellen", () => keyDialog(provider), "")];
+    const tools = [button(enabled ? "Vervangen" : "Sleutel instellen", () => keyDialog(provider), "", icon("key"))];
     if (enabled) {
-      tools.push(button("Controleren", () => save("provider", { provider, action: "check" }, "De aanbieder accepteert de sleutel.")));
-      const remove = button("Verwijderen", () => save("provider", { provider, action: "remove" }, "Sleutel uitgeschakeld."), "danger");
+      tools.push(button("Controleren", () => save("provider", { provider, action: "check" }, "De aanbieder accepteert de sleutel."),
+        "outline", icon("check")));
+      const remove = button("Verwijderen", () => confirmDelete("Sleutel verwijderen",
+        "De sleutel van " + providers[provider] + " wordt gewist. Modellen van deze aanbieder kun je pas weer kiezen nadat je opnieuw een sleutel instelt.",
+        "Sleutel verwijderen", "provider", { provider, action: "remove" }, "Sleutel verwijderd."), "danger", icon(dep.length ? "lock" : "trash"));
       remove.disabled = dep.length > 0;
       tools.push(remove);
     }
-    list.append(modelCard(providers[provider], enabled ? "Sleutel ingesteld" : "Geen sleutel", dep, ...tools));
+    list.append(modelCard(icon("cloud"), providers[provider], enabled ? "Sleutel ingesteld" : "Geen sleutel", dep, ...tools));
   }
-  if (state.custom) list.append(modelCard("Eigen server", "Beheerd in de Home Assistant-opties", uses("custom")));
-  panel.append(list);
+  if (state.custom) list.append(modelCard(icon("local"), "Eigen server", "Wijzig je in Home Assistant, bij de configuratie van Home AI", uses("custom")));
+  panel.append(list, info("", "Wat is een API-sleutel?",
+    "Daarmee stelt Home AI namens jou vragen aan de aanbieder. Die rekent het gebruik aan op jouw account.",
+    "De tekst die je toepassing stuurt, gaat via internet naar die aanbieder."));
 }
 
 function input(value, type = "text") {
@@ -504,10 +591,11 @@ function check(value) {
   return n;
 }
 
-function field(label, control) {
+function field(label, control, hint) {
   const n = el("label");
   if (control.type === "checkbox") n.append(control, " " + label);
   else n.append(label, control);
+  if (hint) n.append(el("small", "", hint));
   return n;
 }
 
@@ -536,17 +624,20 @@ function assignment(f, split, legacy, remove, changed) {
   const id = identifier(f.id), name = input(f.name);
   if (split) {
     id.addEventListener("input", changed);
-    box.append(el("legend", "", "Functie"), block("formgrid", field("Vaste functie-ID", id), field("Weergavenaam", name)));
-  } else box.append(el("legend", "", "Projectmodel"));
-  const kind = select([["choose", "Keuze uit opties"], ["chat", "Chat"]], f.kind || (legacy ? "choose" : "chat"));
+    box.append(el("legend", "", "Functie"), block("formgrid",
+      field("ID van de functie", id, "Dit stuurt je toepassing mee. Later niet te wijzigen."),
+      field("Naam op deze pagina", name, "Mag leeg blijven.")));
+  } else box.append(el("legend", "", "Model voor het hele project"));
+  const kind = select([["choose", "Kiezen uit een lijst van de toepassing"], ["chat", "Vrij antwoorden (chat)"]], f.kind || (legacy ? "choose" : "chat"));
   kind.disabled = legacy && !split;
-  const allowed = check(f.allowed);
+  const allowed = check(f.allowed), note = el("small", "notice"), where = el("small");
   kind.addEventListener("change", () => {
+    if (allowed.checked) note.textContent = "De toegang staat weer uit. Zet het vinkje opnieuw aan als dat mag.";
     allowed.checked = false;
     changed();
   });
   const installed = readyModels();
-  const available = Object.keys(providers).filter(k => state.providers[k] || (k === "local" && installed.length) || (k === "custom" && state.custom));
+  const available = availableProviders();
   if (f.provider && !available.includes(f.provider)) available.push(f.provider);
   const provider = select([["", "Kies een aanbieder"], ...available.map(k => [k, k === "custom" || k === "local" ? providers[k] : "Cloud · " + providers[k]])], f.provider);
   provider.required = true;
@@ -555,21 +646,26 @@ function assignment(f, split, legacy, remove, changed) {
   function models() {
     const chosen = provider.value;
     const original = chosen === f.provider ? f.model : "";
+    where.textContent = !chosen ? "" : chosen === "local" ? "Je vragen blijven op deze machine."
+      : chosen !== "custom" ? "De tekst die je toepassing stuurt, gaat via internet naar " + providers[chosen] + ". Dat kan geld kosten."
+      : state.custom.external ? "De tekst gaat via internet naar je eigen server." : "De tekst gaat naar je eigen server in je netwerk.";
     if (chosen === "local") {
       const choices = installed.map(m => [m.id, m.id]);
       if (original && !choices.some(([id]) => id === original)) choices.push([original, original + " · niet beschikbaar"]);
       model = select([["", "Kies een model"], ...choices], original);
     } else {
       model = input(original || (chosen === "custom" ? state.custom.model : ""));
-      model.placeholder = "Exacte model-ID van de aanbieder";
+      model.placeholder = "Naam van het model, exact zoals bij de aanbieder";
     }
     model.required = true;
     holder.replaceChildren(field("Model", model));
   }
   provider.addEventListener("change", models);
   models();
-  box.append(block("formgrid", field("Aanbieder", provider), holder), field("Taak", kind),
-    field("Deze taak toestaan voor de toepassing (v2)", allowed));
+  box.append(block("formgrid", field("Aanbieder", provider), holder), where, field("Wat doet het model?", kind), note,
+    field("De toepassing mag dit model gebruiken", allowed, legacy
+      ? "Alleen voor de nieuwe koppeling (v2). De bestaande koppeling (v1) werkt ook zonder dit vinkje."
+      : "Staat dit uit, dan wordt je toepassing geweigerd. Zelf testen kan wel."));
   if (split) box.append(button("Functie verwijderen", remove, "danger"));
   return { box, id, kind, read: () => ({ id: split ? id.value : "", name: name.value.trim(), kind: kind.value,
     provider: provider.value, model: model.value.trim(), allowed: allowed.checked }) };
@@ -582,11 +678,20 @@ function editProject(p, add = false, focusID) {
   limit.min = "1";
   limit.max = "5000";
   limit.required = true;
-  const profile = select([["", "Geen (alleen chat)"], ...state.profiles.map(v => [v, v])], p?.profile);
+  const profile = select([["", "Geen (alleen chatten)"], ...state.profiles.map(v => [v, v])], p?.profile);
   profile.disabled = show.disabled = limit.disabled = Boolean(p?.legacy);
-  form.append(block("formgrid", field("Vaste project-ID", id), field("Weergavenaam", name)),
-    block("formgrid", field("Daglimiet", limit), field("Keuzeprofiel", profile)), field("Tekst tonen bij aanvragen", show));
-  if (p?.legacy) form.append(el("p", "notice", "Profiel, log en limiet staan in Home Assistant. Een ander v1-model wordt pas actief na herstart. Herstart buiten een synchronisatie: de app kan eerdere keuzes opnieuw verwerken."));
+  form.append(block("formgrid", field("ID van het project", id, "Korte vaste naam zonder spaties. Later niet te wijzigen."),
+      field("Naam op deze pagina", name, "Mag leeg blijven.")),
+    block("formgrid", field("Hoogstens vragen per dag", limit, "Voorkomt onverwachte kosten. Testchats en mislukte vragen tellen mee."),
+      field("Instructies voor de toepassing", profile, "Alleen nodig als de toepassing het model uit een lijst laat kiezen. Kies dan de instructies van die toepassing.")),
+    field("Vragen en antwoorden tonen bij Aanvragen", show, "Er kunnen namen in staan. De tekst wordt niet op schijf bewaard. Als je dit wijzigt, wordt de lijst leeg."));
+  if (p?.legacy) form.append(info("warn", "Dit project komt uit Home Assistant",
+    "Instructies, daglimiet en het tonen van tekst wijzig je daar: Instellingen → Add-ons (of Apps) → Home AI → Configuratie. Herstart Home AI daarna.",
+    "Kies je hier een ander model voor de bestaande koppeling, dan geldt dat ook pas na een herstart."));
+  if (!availableProviders().length) form.prepend(info("warn", "Er is nog geen model om te kiezen",
+    "Stel eerst een sleutel in bij Cloudmodellen of installeer een model bij Lokale modellen.",
+    block("tools", button("Cloudmodellen", () => { dialog.close(); navigate("cloud"); }, "outline", icon("cloud")),
+      button("Lokale modellen", () => { dialog.close(); navigate("local"); }, "outline", icon("local")))));
   const fields = block("stack"), defaults = block("formgrid");
   let split = Boolean(p?.features), rows = [], unnamed, v1;
   function rebuildDefaults() {
@@ -595,12 +700,13 @@ function editProject(p, add = false, focusID) {
     const options = rows.filter(row => row.id.value).map(row => [row.id.value, row.id.value]);
     unnamed = select([["", "Kies een functie"], ...options], unnamed?.value ?? p?.default);
     unnamed.required = true;
-    defaults.append(field("Zonder functienaam (v2)", unnamed));
+    defaults.append(field("Standaardfunctie", unnamed, "Wordt gebruikt als de toepassing niet zegt welke functie ze wil."
+      + (p?.legacy ? " Geldt niet voor de bestaande koppeling (v1)." : "")));
     if (p?.legacy) {
       const choices = options.filter(([v]) => rows.some(r => r.id.value === v && r.kind.value === "choose"));
-      v1 = select([["", "Kies een keuzetaak"], ...choices], v1?.value ?? p.v1);
+      v1 = select([["", "Kies een functie"], ...choices], v1?.value ?? p.v1);
       v1.required = true;
-      defaults.append(field("Vaste keuzetaak (v1)", v1));
+      defaults.append(field("Functie voor de bestaande koppeling (v1)", v1, "Hiermee werkt je toepassing nu. Een ander model geldt pas na een herstart."));
     }
   }
   function append(f) {
@@ -624,20 +730,25 @@ function editProject(p, add = false, focusID) {
       rows = [];
       split = true;
       append(original);
+      // A chosen model stays as the first function; the one asked for comes beside it.
+      if (original.provider) {
+        rows[0].box.firstChild.after(el("small", "", "Dit was het model voor het hele project. Geef het nu ook een ID."));
+        append({});
+      }
     } else append({});
     rebuildDefaults();
     rows.at(-1).id.focus();
   }
   for (const f of p ? routes(p) : [{}]) append(f);
   rebuildDefaults();
-  form.append(fields, button("+ Functie toevoegen", addFeature), defaults,
-    el("small", "", "Elke functie heeft een eigen model. Verwijder alle functies om terug te gaan naar één projectmodel."),
+  form.append(fields, button("Functie toevoegen", addFeature, "outline", icon("plus")), defaults,
+    el("small", "", "Gebruikt je toepassing AI voor verschillende dingen? Geef elk onderdeel een functie met een eigen model; je toepassing stuurt dan het ID van de functie mee. Verwijder alle functies om weer één model voor het hele project te gebruiken."),
     el("button", "", p ? "Opslaan" : "Project maken"));
   form.addEventListener("submit", ev => {
     ev.preventDefault();
     const assignments = rows.map(r => r.read());
     if (!profile.value && assignments.some(f => f.kind === "choose")) {
-      byId("problem").textContent = "Selecteer het ingebouwde keuzeprofiel voor deze toepassing.";
+      byId("problem").textContent = "Je koos ‘Kiezen uit een lijst’. Kies dan bovenaan ook de instructies voor je toepassing.";
       return;
     }
     const routing = split ? { features: assignments, default: unnamed.value, v1: v1?.value || "" } : { root: assignments[0] };
@@ -713,8 +824,8 @@ function testChat(p, id, f) {
     }
   });
   activeThread = thread;
-  testing.replaceChildren(block("box", el("strong", "", target(f)),
-    el("p", "hint", "Alleen in dit tabblad. Je test het model als beheerder, niet het keuzeprofiel. De laatste drie testantwoorden en vragen gaan mee. Elke test telt voor de daglimiet."),
+  testing.replaceChildren(block("box",
+    el("p", "hint", "Hier test je of het model antwoordt, niet of je toepassing goed werkt. Je laatste drie berichten gaan mee als context. Elk bericht telt voor de daglimiet. Het gesprek blijft alleen in dit browsertabblad."),
     list, form));
   redraw();
 }
@@ -727,10 +838,10 @@ function openChat(p, id = "", test = false) {
   const f = route(p, id);
   clearPanel();
   heading(titleOf(p) + (id ? " › " + titleOf(f) : ""),
-    (!id && p.features ? "Zonder functienaam via " + titleOf(f) + " · " : "") + target(f),
+    (!id && p.features ? "Standaardfunctie: " + titleOf(f) + " · " : "") + target(f),
     button("Terug naar projecten", () => navigate("projects")));
-  panel.append(block("tools", button("Aanvragen", () => openChat(p, id), test ? "outline" : ""),
-    button("Testchat", () => openChat(p, id, true), test ? "" : "outline")));
+  panel.append(block("tools", button("Aanvragen", () => openChat(p, id), test ? "outline" : "", icon("route")),
+    button("Testchat", () => openChat(p, id, true), test ? "" : "outline", icon("chat"))));
   byId("requests").hidden = test;
   byId("testing").hidden = !test;
   byId("figures").hidden = true;

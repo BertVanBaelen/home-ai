@@ -706,12 +706,12 @@ func TestUIPageShape(t *testing.T) {
 		t.Error("app.css has no dark scheme")
 	}
 	for _, want := range []string{
-		"Tekst staat uit (show_requests)", // the line in place of the texts
-		"10000",                           // refreshes every 10 s
+		"Tekst staat uit", // the line in place of the texts
+		"10000",           // refreshes every 10 s
 		"Vernieuwen",
 		"showText",
-		"Vul dit in als host in de client-add-on.",       // the hostname of the gateway, and what to do with it
-		"poort 8099 staat vast",                          // the port is not part of what is entered
+		"Vul dit in als host bij je toepassing.", // the hostname of the gateway, and what to do with it
+		"poort 8099 staat vast",                  // the port is not part of what is entered
 		"Zie de documentatie, stap 6, voor de hostnaam.", // the sentence when the hostname could not be read
 		"Mislukte aanmeldingen",                          // the one gateway-wide count of 401s
 		"onbekend",                                       // a hostname that could not be read
@@ -754,5 +754,23 @@ func TestUIPageShape(t *testing.T) {
 	}
 	if strings.Contains(html, "<option") {
 		t.Error("the options of the selector are made by the script, not written in the page")
+	}
+}
+
+// An icon the script asks for is a template in the page; a missing one would stop the script.
+func TestUIIconsExist(t *testing.T) {
+	html, js, _ := page(t)
+	names := regexp.MustCompile(`"([a-z]+)"`)
+	used := 0
+	for _, call := range regexp.MustCompile(`\bicon\(([^()]*)\)`).FindAllStringSubmatch(js, -1) {
+		for _, m := range names.FindAllStringSubmatch(call[1], -1) {
+			used++
+			if !strings.Contains(html, `<template id="icon-`+m[1]+`">`) {
+				t.Errorf("index.html has no icon %q", m[1])
+			}
+		}
+	}
+	if used == 0 {
+		t.Error("app.js uses no icons")
 	}
 }

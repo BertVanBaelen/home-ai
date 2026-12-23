@@ -17,12 +17,12 @@
       </svg>Home AI
     </div>
     <nav aria-label="Hoofdnavigatie">
-      <button id="projects">Projecten</button>
-      <button id="local" aria-label="Lokale modellen"><span>Lokale modellen</span><b>Lokaal</b></button>
-      <button id="cloud">Cloud<span>modellen</span></button>
-      <button id="settings">Instellingen</button>
+      <button id="projects"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.7"/><rect x="14" y="3" width="7" height="7" rx="1.7"/><rect x="3" y="14" width="7" height="7" rx="1.7"/><rect x="14" y="14" width="7" height="7" rx="1.7"/></svg>Projecten</button>
+      <button id="local" aria-label="Lokale modellen"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg><span>Lokale modellen</span><b>Lokaal</b></button>
+      <button id="cloud" aria-label="Cloudmodellen"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 19a5 5 0 0 1-.9-9.9A7 7 0 0 1 19 10.4 4.4 4.4 0 0 1 18 19Z"/></svg><span>Cloudmodellen</span><b>Cloud</b></button>
+      <button id="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10m4 0h2M4 12h2m4 0h10M4 18h10m4 0h2"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>Instellingen</button>
     </nav>
-    <button class="outline" id="refresh" type="button">Vernieuwen</button>
+    <button class="outline" id="refresh" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6m-5.8 0A9 9 0 1 1 5 18"/></svg>Vernieuwen</button>
   </div>
 </header>
 <main class="wrap">
@@ -31,7 +31,7 @@
   <p id="feedback" role="status"></p>
   <div id="panel"></div>
   <section id="requests" hidden>
-    <p class="muted">Maximaal 200 aanvragen per project, nieuwste bovenaan. Alleen in het geheugen tot de herstart.</p>
+    <p class="muted">De laatste 200 vragen van je toepassing, nieuwste bovenaan. Testchats staan hier niet bij. De lijst wordt leeg als Home AI herstart.</p>
     <section id="list" aria-label="Aanvragen"></section>
   </section>
   <section id="testing" hidden></section>
@@ -44,13 +44,32 @@
     <section id="stats" class="stats" aria-label="Statistieken"></section>
     <p id="authfailed" class="muted"></p>
   </details>
-  <p class="addr muted">Adres van deze gateway: <strong id="address"></strong> (poort 8099 staat vast)<br><span id="addrhint">Vul dit in als host in de client-add-on.</span></p>
+  <p class="addr muted">Adres van Home AI voor je toepassingen: <strong id="address"></strong> (poort 8099 staat vast)<br><span id="addrhint">Vul dit in als host bij je toepassing.</span></p>
 </main>
 <dialog id="dialog" aria-labelledby="dialogtitle">
   <div class="row"><h2 id="dialogtitle"></h2><button id="close" class="outline" type="button">Sluiten</button></div>
   <div id="editor"></div>
   <p class="notice" id="problem" role="alert"></p>
 </dialog>
+<!-- The script copies its icons from here: the parser draws the SVG, so no markup is ever built from text. -->
+<template id="icon-plus"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></template>
+<template id="icon-folder"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg></template>
+<template id="icon-layers"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></svg></template>
+<template id="icon-tag"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a2 2 0 0 1 2-2h7l9 9a1.5 1.5 0 0 1 0 2l-7 7a1.5 1.5 0 0 1-2 0l-9-9Z"/><circle cx="8" cy="8" r="1"/></svg></template>
+<template id="icon-chat"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-13 8L3 21l1-5a9 9 0 1 1 17-4Z"/><path d="M8 12h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.5"/></svg></template>
+<template id="icon-key"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 13a5.5 5.5 0 1 0-3-3l-8 8v3h4v-3h3v-2Z"/><circle cx="16.5" cy="7.5" r="1"/></svg></template>
+<template id="icon-copy"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg></template>
+<template id="icon-edit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 12-12a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1 1-6Zm10-10 5 5"/></svg></template>
+<template id="icon-local"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.8"/><rect x="3" y="14" width="18" height="6" rx="1.8"/><path d="M7 7h.2M7 17h.2" stroke-width="2.5"/></svg></template>
+<template id="icon-cloud"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 19a5 5 0 0 1-.9-9.9A7 7 0 0 1 19 10.4 4.4 4.4 0 0 1 18 19Z"/></svg></template>
+<template id="icon-route"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v5a4 4 0 0 0 4 4h11m-4-4 4 4-4 4"/><circle cx="6" cy="5" r="2.4"/></svg></template>
+<template id="icon-cube"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12l9-5M3 7l9 5M7.5 4.5l9 5"/></svg></template>
+<template id="icon-info"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/></svg></template>
+<template id="icon-shield"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></template>
+<template id="icon-check"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></template>
+<template id="icon-install"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></template>
+<template id="icon-trash"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18m-13 0V3h8v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/></svg></template>
+<template id="icon-lock"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg></template>
 <script src="./app.js"></script>
 </body>
 </html>
