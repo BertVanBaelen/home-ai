@@ -2,7 +2,7 @@
 
 For whoever builds the application, a person or an AI. It explains how the application asks Home AI a question, how Home AI looks things up in the application while it answers, and how the two are introduced to each other ("registering").
 
-> **Needs a Home AI version after 0.2.3.** Version 0.2.3 and older have no field for the MCP address and answer 400 to `mcp_token`. The reasons behind the choices are in [the design](superpowers/specs/2026-12-23-app-mcp-design.md).
+> **Needs Home AI 0.2.4 or newer.** Older versions have no field for the MCP address and answer 400 to `mcp_token`. The reasons behind the choices are in [the design](superpowers/specs/2026-12-23-app-mcp-design.md).
 
 ## 1. Do you need MCP?
 
