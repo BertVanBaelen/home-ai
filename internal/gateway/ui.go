@@ -206,6 +206,11 @@ func (s *Projects) manage(w http.ResponseWriter, r *http.Request, l *Limiter) {
 		} else {
 			err = s.put(project)
 		}
+		if err == nil {
+			if unknown := s.unlisted(r.Context(), project.ID); len(unknown) > 0 {
+				result["unknown"] = strings.Join(unknown, ", ")
+			}
+		}
 	case "secret":
 		var req struct {
 			ID string `json:"id"`
@@ -322,24 +327,64 @@ func (s *Projects) changeKey(ctx context.Context, name, action, key string) erro
 	return s.publish(d)
 }
 
+// unlisted returns the cloud models of a project that their provider does not
+// list, so a typo shows when saving rather than at the first question. It only
+// warns: a list that cannot be read says nothing about a model. The caller holds
+// s.writes.
+func (s *Projects) unlisted(ctx context.Context, id string) []string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // inside the page server's write deadline
+	defer cancel()
+	s.mu.RLock()
+	a := s.find(id)
+	s.mu.RUnlock()
+	lists := map[string][]string{}
+	var unknown []string
+	for _, p := range a.models {
+		if p.Name != "gemini" && p.Name != "openai" {
+			continue
+		}
+		list, asked := lists[p.Name]
+		if !asked {
+			list, _ = p.modelIDs(ctx)
+			lists[p.Name] = list
+		}
+		if len(list) > 0 && !slices.Contains(list, strings.TrimPrefix(p.Model, "models/")) {
+			unknown = append(unknown, p.Model)
+		}
+	}
+	slices.Sort(unknown)
+	return slices.Compact(unknown)
+}
+
 func (p Provider) checkKey(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	_, err := p.modelIDs(ctx)
+	return err
+}
+
+// modelIDs is the provider's model list, without the "models/" that Gemini may
+// put before an id.
+func (p Provider) modelIDs(ctx context.Context) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", p.BaseURL+"/models", nil)
 	if err != nil {
-		return errUnreachable
+		return nil, errUnreachable
 	}
 	req.Header.Set("Authorization", "Bearer "+p.APIKey)
 	resp, err := p.Client.Do(req)
 	if err != nil {
-		return failure(err)
+		return nil, failure(err)
 	}
 	defer resp.Body.Close()
-	var out struct{ Data []json.RawMessage }
+	var out struct{ Data []struct{ ID string } }
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out) != nil || len(out.Data) == 0 {
-		return errUnreadable
+		return nil, errUnreadable
 	}
-	return nil
+	ids := make([]string, len(out.Data))
+	for i, m := range out.Data {
+		ids[i] = strings.TrimPrefix(m.ID, "models/")
+	}
+	return ids, nil
 }
 
 func serveBytes(contentType string, b []byte) http.HandlerFunc {

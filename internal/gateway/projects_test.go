@@ -228,3 +228,45 @@ func TestLegacyProjectRouting(t *testing.T) {
 		t.Fatal("legacy credentials or context copied")
 	}
 }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A mistyped cloud model ID is reported when saving, not at the first question.
+func TestUnknownCloudModelWarns(t *testing.T) {
+	real := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = real })
+	list := `{"data":[{"id":"gpt-real"},{"id":"models/gemini-real"}]}`
+	http.DefaultTransport = roundTrip(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		io.WriteString(w, list)
+		return w.Result(), nil
+	})
+	s := projectStore(t, Config{})
+	d := s.data
+	d.Keys = map[string]string{"openai": testKey, "gemini": testKey}
+	if err := s.publish(d); err != nil {
+		t.Fatal(err)
+	}
+	ui := s.UI(NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now), testAddress)
+	save := func(action, provider, model string) string {
+		w := adminPost(ui, action, s.token, `{"id":"demo","daily_limit":5,"root":{"kind":"chat","provider":"`+provider+`","model":"`+model+`"}}`)
+		if w.Code != 200 {
+			t.Fatalf("%s %s: %d %s", action, model, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	if got := save("create", "openai", "gpt-reall"); !strings.Contains(got, `"unknown":"gpt-reall"`) || !strings.Contains(got, `"secret"`) {
+		t.Errorf("typo not reported: %s", got)
+	}
+	for provider, model := range map[string]string{"openai": "gpt-real", "gemini": "gemini-real"} {
+		if got := save("update", provider, model); strings.Contains(got, "unknown") {
+			t.Errorf("listed %s model reported: %s", provider, got)
+		}
+	}
+	list = `{}` // a list that cannot be read says nothing about the model
+	if got := save("update", "openai", "anything"); strings.Contains(got, "unknown") {
+		t.Errorf("unreadable list reported a model: %s", got)
+	}
+}
