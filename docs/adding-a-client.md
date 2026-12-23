@@ -1,6 +1,6 @@
 # Adding a client to Home AI
 
-Choose the wire first. Existing **v1** clients do not need to migrate. The numbered guide below describes a new built-in choice profile and the v1 client. For **v2**, use the project setup here instead of creating a v1 client entry. Chat does not require a profile; a new kind of choice still requires the profile work in Part A.
+Choose the wire first. Existing **v1** clients do not need to migrate. The numbered guide below describes a new built-in choice profile and the v1 client. For **v2**, use the project setup here instead of creating a v1 client entry. Chat does not require a profile; a new kind of choice still requires the profile work in Part A. For an application whose answers need data that the model must look up, see [`docs/mcp-for-apps.md`](mcp-for-apps.md).
 
 ## V2: opt-in projects and features
 
@@ -20,7 +20,7 @@ Only store a successful `{"choice":"1"}` after checking the ID against the offer
 {"feature":"chatbot","message":"Explain how a monthly budget works."}
 ```
 
-Success is `{"reply":"..."}`. Send one nonblank message of at most 4096 UTF-8 bytes; replies are nonblank and at most 8192 bytes. Each application call stands alone. Display the answer as untrusted text, never markup or an instruction to perform an action. Do not send other records, secrets or chat history. The Ingress test conversation is not an app API.
+Success is `{"reply":"..."}`. Send one nonblank message of at most 4096 UTF-8 bytes; replies are nonblank and at most 8192 bytes. Each application call stands alone. Display the answer as untrusted text, never markup or an instruction to perform an action. Do not send other records, secrets or chat history. When an answer needs data, do not put it in the message: let the model look it up with `mcp_token` and an MCP server, see `docs/mcp-for-apps.md`. The Ingress test conversation is not an app API.
 
 Omit `feature` for the project model or the configured default feature. An empty or null feature is invalid. A wrong, unknown or prohibited task is **403**, never another model. Handle **400** as an input error, **401** as a secret error and **429** as the project-wide daily cap (including tests). The body limit is 64 KiB and the provider timeout 60 seconds. A failed provider call (**502**) consumes a call, not a successful answer. Never store an error, resend to another route or fall back to cloud. See `internal/gateway/routes_test.go` for examples.
 

@@ -166,6 +166,20 @@ func (p Provider) chat(ctx context.Context, message string, history []turn) (str
 		messages = append(messages, map[string]string{"role": "user", "content": pair.Message}, map[string]string{"role": "assistant", "content": pair.Reply})
 	}
 	messages = append(messages, map[string]string{"role": "user", "content": message})
+	body, err := p.encode(p.chatRequest(messages))
+	if err != nil {
+		return "", Usage{}, errUnreadable
+	}
+	answer, u, err := p.complete(ctx, body)
+	if err == nil && !validReply(answer) {
+		return "", u, errUnreadable
+	}
+	return answer, u, err
+}
+
+func validReply(answer string) bool { return strings.TrimSpace(answer) != "" && len(answer) <= 8192 }
+
+func (p Provider) chatRequest(messages any) map[string]any {
 	limit, field := p.MaxTokens, "max_tokens"
 	if limit == 0 {
 		limit = 1024
@@ -176,15 +190,7 @@ func (p Provider) chat(ctx context.Context, message string, history []turn) (str
 	if p.Name == "openai" {
 		field = "max_completion_tokens" // OpenAI's reasoning models refuse max_tokens
 	}
-	body, err := p.encode(map[string]any{"model": p.Model, "messages": messages, field: limit})
-	if err != nil {
-		return "", Usage{}, errUnreadable
-	}
-	answer, u, err := p.complete(ctx, body)
-	if err == nil && (strings.TrimSpace(answer) == "" || len(answer) > 8192) {
-		return "", u, errUnreadable
-	}
-	return answer, u, err
+	return map[string]any{"model": p.Model, "messages": messages, field: limit}
 }
 
 func (p Provider) gemini4() bool {
@@ -203,11 +209,27 @@ func (p Provider) encode(body map[string]any) ([]byte, error) {
 }
 
 func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, error) {
+	raw, u, err := p.message(ctx, body)
+	if err != nil {
+		return "", u, err
+	}
+	var m struct {
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return "", Usage{}, errUnreadable
+	}
+	return m.Content, u, nil
+}
+
+// message returns the model's message as the provider sent it: a message that
+// asks for tools has to go back with every field, known to us or not.
+func (p Provider) message(ctx context.Context, body []byte) (json.RawMessage, Usage, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", Usage{}, errUnreachable
+		return nil, Usage{}, errUnreachable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p.APIKey != "" {
@@ -219,11 +241,11 @@ func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, err
 		case p.local.lease <- struct{}{}:
 			defer func() { <-p.local.lease }()
 		case <-ctx.Done():
-			return "", Usage{}, failure(ctx.Err())
+			return nil, Usage{}, failure(ctx.Err())
 		}
 		client, err = p.local.runtime(ctx, p.Model)
 		if err != nil {
-			return "", Usage{}, err
+			return nil, Usage{}, err
 		}
 	}
 	if client == nil {
@@ -231,26 +253,24 @@ func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", Usage{}, failure(err)
+		return nil, Usage{}, failure(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", Usage{}, fmt.Errorf("provider returned status %d", resp.StatusCode)
+		return nil, Usage{}, fmt.Errorf("provider returned status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 	if err != nil {
-		return "", Usage{}, failure(err)
+		return nil, Usage{}, failure(err)
 	}
 	if len(raw) > maxAnswerBytes {
-		return "", Usage{}, errTooLarge
+		return nil, Usage{}, errTooLarge
 	}
 
 	// Unknown fields are ignored on purpose: providers add their own.
 	var out struct {
 		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
+			Message json.RawMessage `json:"message"`
 		} `json:"choices"`
 		Usage json.RawMessage `json:"usage"`
 	}
@@ -258,7 +278,7 @@ func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, err
 	// without any choice, is an error, so it is retried later instead of stored as
 	// "no answer". Prose or cut-off content inside a choice is a refused answer below.
 	if json.Unmarshal(raw, &out) != nil {
-		return "", Usage{}, errUnreadable
+		return nil, Usage{}, errUnreadable
 	}
 	// Best effort: a usage object in another shape costs the figure, not the answer.
 	var tokens map[string]json.RawMessage
@@ -266,7 +286,10 @@ func (p Provider) complete(ctx context.Context, body []byte) (string, Usage, err
 	u := Usage{In: count(tokens["prompt_tokens"]), Out: count(tokens["completion_tokens"])}
 
 	if len(out.Choices) == 0 {
-		return "", u, errUnreadable
+		return nil, u, errUnreadable
 	}
-	return out.Choices[0].Message.Content, u, nil
+	if out.Choices[0].Message == nil {
+		return json.RawMessage("{}"), u, nil
+	}
+	return out.Choices[0].Message, u, nil
 }

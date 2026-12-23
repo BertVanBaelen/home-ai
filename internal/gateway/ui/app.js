@@ -21,6 +21,7 @@ const OUTCOMES = {
   daily_limit: { label: "Dagelijkse limiet", tone: "warn", answer: "Niet gevraagd: de dagelijkse limiet is bereikt." },
   provider_error: { label: "Fout bij aanbieder", tone: "bad", answer: "De aanbieder gaf geen bruikbaar antwoord." },
   timeout: { label: "Te traag", tone: "bad", answer: "De aanbieder antwoordde niet op tijd." },
+  mcp_error: { label: "Fout bij toepassing", tone: "bad", answer: "Home AI kon geen gegevens opvragen bij de toepassing. Controleer het MCP-adres en het log van de toepassing." },
 };
 // A refused request is counted, never listed. A failed sign-in (401) is no client's:
 // the page shows it once, for the whole gateway, in the footer.
@@ -109,7 +110,9 @@ function renderQuestion(e, order) {
 }
 
 function renderCard(e, showText, order) {
-  const o = OUTCOMES[e.outcome] || { label: String(e.outcome), tone: "none" };
+  let o = OUTCOMES[e.outcome] || { label: String(e.outcome), tone: "none" };
+  const refused = e.outcome === "daily_limit" && !e.modelCalls;
+  if (e.outcome === "daily_limit" && !refused) o = { ...o, answer: "De dagelijkse limiet werd bereikt tijdens deze vraag." };
   const card = el("article", "card");
   const head = el("header");
   head.append(el("span", null, when(e.at)), el("strong", null, e.feature || "Project"), el("span", "badge " + o.tone, o.label));
@@ -134,8 +137,12 @@ function renderCard(e, showText, order) {
   foot.append(
     el("span", null, "model " + (e.model || DASH)),
     el("span", null, "tokens " + tokens),
-    el("span", null, "duur " + (e.outcome === "daily_limit" ? DASH : ms(e.millis || 0))),
+    el("span", null, "duur " + (refused ? DASH : ms(e.millis || 0))),
   );
+  if (e.modelCalls) {
+    foot.append(el("span", null, nf.format(e.modelCalls) + " keer geteld voor de daglimiet"),
+      el("span", null, e.tools ? "opgezocht met " + e.tools.join(", ") : "niets opgezocht"));
+  }
   card.append(foot);
   return card;
 }
@@ -203,6 +210,7 @@ const providers = { openai: "OpenAI", gemini: "Google Gemini", local: "Lokaal", 
 const errors = {
   refresh: "Er is intussen iets gewijzigd of Home AI is herstart. Sluit dit venster of vernieuw de pagina en probeer opnieuw.",
   not_saved: "Niet opgeslagen. Kijk na of elke naam en ID maar één keer voorkomt en of je overal een model koos. Klopt dat? Controleer dan de vrije opslagruimte.",
+  mcp_address: "Dit MCP-adres kan niet. Neem het volledig over uit het log van je toepassing, van http tot en met /mcp. Het moet in je eigen netwerk staan.",
   provider: "De aanbieder accepteert deze sleutel niet of is niet bereikbaar. Controleer de sleutel en je internetverbinding.",
   daily_limit: "De daglimiet van dit project is bereikt. Morgen kan het weer, of verhoog de limiet bij ‘Bewerken’.",
   off: "Dit project heeft nog geen model. Kies er een bij ‘Model wijzigen’.",
@@ -377,7 +385,8 @@ function projectCard(p) {
     block("tools", marked(el("span", "mark"), icon("folder")),
       block("", block("name", el("h2", "", titleOf(p)),
         el("span", "tag", p.root ? "Eén model" : p.features.length === 1 ? "1 functie" : p.features.length + " functies")),
-        el("small", "", p.id + " · max. " + p.daily_limit + " vragen per dag · ingesteld in " + (p.legacy ? "Home Assistant" : "Home AI")))),
+        el("small", "", p.id + " · max. " + p.daily_limit + " vragen per dag · ingesteld in " + (p.legacy ? "Home Assistant" : "Home AI")
+          + (p.mcp_url ? " · zoekt gegevens op via MCP" : "")))),
     block("tools", button("Aanvragen en test", () => openChat(p), "soft", icon("chat")), button("Secret", () => rotate(p), "outline", icon("key")),
       button("Bewerken", () => editProject(p), "outline", icon("edit")))));
   for (const f of routes(p)) {
@@ -693,13 +702,27 @@ function editProject(p, add = false, focusID) {
   limit.min = "1";
   limit.max = "5000";
   limit.required = true;
+  const mcp = input(p?.mcp_url, "url");
+  const leaves = info("warn", "Waar gaan de gegevens heen?",
+    "Tijdens een vraag haalt Home AI gegevens op bij deze toepassing en stuurt die naar het gekozen model. Bij een cloudmodel verlaten ze je huis.");
+  const readers = info("warn", "Beheerders kunnen meelezen",
+    "Beheerders van Home Assistant kunnen deze vragen en antwoorden lezen, ook die van andere gebruikers van de toepassing.");
+  const warn = () => {
+    leaves.hidden = !mcp.value.trim();
+    readers.hidden = leaves.hidden || !show.checked;
+  };
+  mcp.addEventListener("input", warn);
+  show.addEventListener("change", warn);
+  warn();
   const profile = select([["", "Geen (alleen chatten)"], ...state.profiles.map(v => [v, v])], p?.profile);
   profile.disabled = show.disabled = limit.disabled = Boolean(p?.legacy);
   form.append(block("formgrid", field("ID van het project", id, "Korte vaste naam zonder spaties. Later niet te wijzigen."),
       field("Naam op deze pagina", name, "Mag leeg blijven.")),
-    block("formgrid", field("Hoogstens vragen per dag", limit, "Voorkomt onverwachte kosten. Testchats en mislukte vragen tellen mee."),
+    block("formgrid", field("Hoogstens vragen per dag", limit, "Voorkomt onverwachte kosten. Testchats en mislukte vragen tellen mee. Met een MCP-adres kan één vraag tot 5 keer tellen."),
       field("Instructies voor de toepassing", profile, "Alleen nodig als de toepassing het model uit een lijst laat kiezen. Kies dan de instructies van die toepassing.")),
-    field("Vragen en antwoorden tonen bij Aanvragen", show, "Er kunnen namen in staan. De tekst wordt niet op schijf bewaard. Als je dit wijzigt, wordt de lijst leeg."));
+    field("Vragen en antwoorden tonen bij Aanvragen", show, "Er kunnen namen in staan. De tekst wordt niet op schijf bewaard. Als je dit wijzigt, wordt de lijst leeg."),
+    field("MCP-adres van de toepassing", mcp, "Laat leeg als je toepassing er geen heeft. Je vindt het in het log van de toepassing: neem het volledig over, van http tot en met /mcp."),
+    leaves, readers);
   if (p?.legacy) form.append(info("warn", "Dit project komt uit Home Assistant",
     "Instructies, daglimiet en het tonen van tekst wijzig je daar: Instellingen → Add-ons (of Apps) → Home AI → Configuratie. Herstart Home AI daarna.",
     "Kies je hier een ander model voor de bestaande koppeling, dan geldt dat ook pas na een herstart."));
@@ -768,7 +791,7 @@ function editProject(p, add = false, focusID) {
     }
     const routing = split ? { features: assignments, default: unnamed.value, v1: v1?.value || "" } : { root: assignments[0] };
     save(p ? "update" : "create", { id: id.value, name: name.value.trim(), daily_limit: Number(limit.value),
-      profile: profile.value, show_requests: show.checked, ...routing }, "Project opgeslagen.", token);
+      profile: profile.value, show_requests: show.checked, mcp_url: mcp.value.trim(), ...routing }, "Project opgeslagen.", token);
   });
   showDialog(p ? "Project bewerken" : "Nieuw project", form);
   if (add) addFeature();
@@ -840,7 +863,8 @@ function testChat(p, id, f) {
   });
   activeThread = thread;
   testing.replaceChildren(block("box",
-    el("p", "hint", "Hier test je of het model antwoordt, niet of je toepassing goed werkt. Je laatste drie berichten gaan mee als context. Elk bericht telt voor de daglimiet. Het gesprek blijft alleen in dit browsertabblad."),
+    el("p", "hint", "Hier test je of het model antwoordt, niet of je toepassing goed werkt. Je laatste drie berichten gaan mee als context. Elk bericht telt voor de daglimiet. Het gesprek blijft alleen in dit browsertabblad."
+      + (p.mcp_url ? " De testchat kan niets opzoeken in de toepassing: dat kan alleen een vraag uit de toepassing zelf." : "")),
     list, form));
   redraw();
 }

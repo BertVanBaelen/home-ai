@@ -20,6 +20,7 @@ const (
 	outDailyLimit    = "daily_limit"    // refused with 429, the provider was not called
 	outProviderError = "provider_error" // the provider failed
 	outTimeout       = "timeout"        // the provider did not answer in time
+	outMCP           = "mcp_error"      // the application's own MCP server could not be used
 )
 
 // kindBadRequest is a refused request that is counted in its client's log and never
@@ -43,6 +44,10 @@ type Entry struct {
 	AnswerID    string            `json:"answerId,omitempty"`
 	AnswerLabel string            `json:"answerLabel,omitempty"`
 	Options     int               `json:"options,omitempty"` // how many options were offered
+
+	// A chat that looked things up in the application. Names and counts, no text of the call.
+	ModelCalls int      `json:"modelCalls,omitempty"`
+	Tools      []string `json:"tools,omitempty"` // the tools used, in order
 }
 
 // Stats are the figures since the add-on started. They hold no text.
@@ -118,7 +123,7 @@ func (l *Log) Record(e Entry) {
 		l.next = (l.next + 1) % l.size
 	}
 	l.counts[e.Outcome]++
-	if e.Outcome == outDailyLimit {
+	if (e.Outcome == outDailyLimit || e.Outcome == outMCP) && e.ModelCalls == 0 {
 		return // the provider was never asked: no duration, no tokens
 	}
 	l.calls++

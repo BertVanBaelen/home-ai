@@ -238,6 +238,8 @@ func (s *Projects) manage(w http.ResponseWriter, r *http.Request, l *Limiter) {
 	if err != nil {
 		code := "not_saved"
 		switch {
+		case errors.Is(err, errMCPAddress):
+			code = "mcp_address"
 		case errors.Is(err, errEngine):
 			code = "engine"
 		case errors.Is(err, errCurrent):
@@ -292,7 +294,7 @@ func (s *Projects) testChat(w http.ResponseWriter, r *http.Request, l *Limiter) 
 		return
 	}
 	h := handler{l: l, log: slog.Default()}
-	h.runChat(w, r, a.client, p, f.ID, nil, req.Message, req.History)
+	h.runChat(w, r, a.client, p, f.ID, nil, req.Message, req.History, nil)
 }
 
 func (s *Projects) changeKey(ctx context.Context, name, action, key string) error {

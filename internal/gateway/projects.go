@@ -49,6 +49,7 @@ type Project struct {
 	Features     []Feature `json:"features,omitempty"`
 	Default      string    `json:"default,omitempty"`
 	V1           string    `json:"v1,omitempty"`
+	MCPURL       string    `json:"mcp_url,omitempty"` // where the application offers its tools; "" is off
 }
 
 func (p Project) routes() []Feature {
@@ -81,6 +82,7 @@ type account struct {
 	v1      Feature
 	p       *Provider
 	models  map[string]*Provider
+	mcp     string // the project's MCPURL once checked
 	log     *Log
 }
 
@@ -228,6 +230,9 @@ func (s *Projects) build(d settings) ([]account, error) {
 			return nil, errors.New("duplicate secret")
 		}
 		hashes[a.hash] = true
+		if a.mcp, err = mcpAddress(p.MCPURL); err != nil {
+			return nil, err
+		}
 		if p.Root != nil {
 			if p.Root.ID != "" || len(p.Features) != 0 || p.Default != "" || p.V1 != "" {
 				return nil, errors.New("invalid root assignment")
