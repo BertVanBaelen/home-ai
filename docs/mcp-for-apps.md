@@ -42,7 +42,7 @@ Home AI does not know who asks and does not keep the token. The model never sees
 
 The application cannot register itself. An administrator does it once on the **Home AI** page in Home Assistant. That is on purpose: if the application could send the address, anyone with its secret could make Home AI call any address.
 
-1. **Create the project.** Home AI > **Projecten** > **Nieuw project**. Give it a fixed ID, a model, the task to chat, and turn on **De toepassing mag dit model gebruiken**.
+1. **Create the project.** Home AI > **Projecten** > **Nieuw project**. Give it a fixed ID, a model, the task to chat, and turn on **De toepassing mag dit model gebruiken**. If the application asks for a function, choose **Functie toevoegen**, use the ID from its documentation and fill in the **Systeemprompt**.
 2. **Copy the secret.** It is shown once.
 3. **Fill in the application's options:** the hostname that the Home AI page shows, and the secret. Restart the application.
 4. **Copy the MCP address** from the application's log. It looks like `http://<hostname of the application>:8098/mcp`.
@@ -64,10 +64,16 @@ Content-Type: application/json
 ```
 
 - `message`: the person's question and nothing else. At most 4096 UTF-8 bytes, not blank.
-- `instructions`: your system prompt, with the rules for the answer and today's date. Optional, at most 4096 UTF-8 bytes, not blank when you send it. The model gets it as a system message, and the administrator sees it apart from the question on the request page. Put nothing in it that the person typed, and no data that a tool can give.
+- `instructions`: what the model must know for this question besides the question itself, such as today's date and the person's language. Optional, at most 4096 UTF-8 bytes, not blank when you send it. The model gets it as a system message, and the administrator sees it apart from the question on the request page. Put nothing in it that the person typed, and no data that a tool can give.
 - `mcp_token`: 20 to 200 characters from `A-Za-z0-9_-`.
-- `feature`: only when the project has several functions.
+- `feature`: the ID of a function of the project, when it has functions. Without it Home AI takes the default one.
 - Other fields are refused with 400.
+
+**Where the fixed rules go** (the role, the length, "use only what the tools return"). Choose one place:
+- **In Home AI, the best choice for a chatbot.** The administrator makes a function, for example with the ID `chatbot`, and puts the rules in its field **Systeemprompt**. They can then change them without a new version of your application. Send `"feature":"chatbot"`, put a suggested text in your documentation, and send only what differs per question in `instructions`. Without that function the answer is 403; with an empty prompt the model has no rules, and Home AI does not tell you.
+- **In the application**, in `instructions`. Nothing to set up, as in the example below.
+
+When both are there, the function's text comes first. Neither protects data: that is what the token is for.
 
 The answer is `{"reply":"..."}`, at most 8192 bytes. Show it as plain text, never as HTML, and never carry it out as an instruction.
 
@@ -75,7 +81,7 @@ The answer is `{"reply":"..."}`, at most 8192 bytes. Show it as plain text, neve
 |---|---|---|
 | 400 | the request is wrong, or this Home AI is too old for `mcp_token` or `instructions` | a bug or an old version; do not retry |
 | 401 | wrong project secret | tell the administrator |
-| 403 | the project may not chat, or has no MCP address | tell the administrator |
+| 403 | the project may not chat, has no such function, or has no MCP address | tell the administrator |
 | 429 | the project's daily limit is used up | tell the person: tomorrow again |
 | 502 `mcp` | Home AI could not reach or use your MCP server | look in your own log, and in that of Home AI |
 | 502 `provider` | the model did not answer | the person can try again |

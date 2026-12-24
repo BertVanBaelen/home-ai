@@ -275,7 +275,7 @@ func (h *handler) v2Chat(w http.ResponseWriter, r *http.Request) {
 	if req.MCPToken != "" {
 		app = &mcpClient{url: a.mcp, token: string(req.MCPToken), http: newClient()}
 	}
-	h.runChat(w, r, a.client, p, f.ID, a.log, req.Instructions, req.Message, nil, app)
+	h.runChat(w, r, a.client, p, f.ID, a.log, f.system(req.Instructions), req.Message, nil, app)
 }
 
 func validMessage(message string) bool {

@@ -139,7 +139,10 @@ func TestLogText(t *testing.T) {
 		text := strings.Repeat("é", 3000)
 		l.Record(Entry{Question: text, Instructions: text, Reply: text, Lookups: []Lookup{{Tool: "days", Arguments: text}}})
 		e := l.Snapshot(0, 0).Entries[0]
-		for name, got := range map[string]string{"question": e.Question, "instructions": e.Instructions, "reply": e.Reply, "arguments": e.Lookups[0].Arguments} {
+		if e.Instructions != text { // at most the prompt of the feature and what the application adds
+			t.Errorf("instructions have %d characters", utf8.RuneCountInString(e.Instructions))
+		}
+		for name, got := range map[string]string{"question": e.Question, "reply": e.Reply, "arguments": e.Lookups[0].Arguments} {
 			if utf8.RuneCountInString(got) != 2000 || !utf8.ValidString(got) {
 				t.Errorf("%s has %d characters", name, utf8.RuneCountInString(got))
 			}

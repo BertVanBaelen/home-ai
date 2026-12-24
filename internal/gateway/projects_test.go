@@ -269,6 +269,70 @@ func TestTokensAndThinkingPerModel(t *testing.T) {
 	ask(s, 1024, nil)
 }
 
+// The rules of a chat feature live in Home AI. What the application adds comes after
+// them, the test chat uses them too, and the request page shows the whole.
+func TestSystemPromptPerFeature(t *testing.T) {
+	p, got := capture(t)
+	s := projectStore(t, Config{Provider: "custom", BaseURL: p.BaseURL, Model: "m"})
+	l := NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now)
+	ui := s.UI(l, testAddress)
+	save := func(action, kind, prompt string) *httptest.ResponseRecorder {
+		return adminPost(ui, action, s.token, `{"id":"diary","profile":"saldo-categorise","daily_limit":99,"show_requests":true,"default":"other","features":[`+
+			`{"id":"other","kind":"chat","provider":"custom","model":"m","allowed":true},`+
+			`{"id":"chatbot","kind":"`+kind+`","provider":"custom","model":"m","allowed":true,"prompt":`+prompt+`}]}`)
+	}
+	rules := strings.Repeat("r", 4096)
+	w := save("create", "chat", `"`+rules+`"`)
+	var made struct{ Secret string }
+	if json.Unmarshal(w.Body.Bytes(), &made) != nil || w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	sent := func(what, want string) {
+		t.Helper()
+		var system []any
+		for _, m := range (*got)["messages"].([]any) {
+			if m := m.(map[string]any); m["role"] == "system" {
+				system = append(system, m["content"])
+			}
+		}
+		if want == "" && system != nil || want != "" && (len(system) != 1 || system[0] != want) {
+			t.Errorf("%s: %d system messages: %.60v", what, len(system), system)
+		}
+		clear(*got)
+	}
+	ask := func(s *Projects, body, want string) {
+		t.Helper()
+		g := rig{h: s.Handler(l, slog.Default())}
+		if code, answer := g.do("POST", "/v2/chat", made.Secret, body); code != 200 {
+			t.Fatalf("%.60s: %d %s", body, code, answer)
+		}
+		sent(body[:min(len(body), 60)], want)
+	}
+	ask(s, `{"message":"x"}`, "")
+	ask(s, `{"feature":"chatbot","message":"x"}`, rules)
+	today := strings.Repeat("d", 4096)
+	ask(s, `{"feature":"chatbot","instructions":"`+today+`","message":"x"}`, rules+"\n\n"+today)
+	if e := s.find("diary").log.Snapshot(0, 0).Entries[0]; e.Instructions != rules+"\n\n"+today {
+		t.Errorf("the request page has %d bytes of the prompt", len(e.Instructions))
+	}
+	if w := adminPost(ui, "test", s.token, `{"id":"diary","feature":"chatbot","message":"x"}`); w.Code != 200 {
+		t.Fatalf("test chat: %d %s", w.Code, w.Body)
+	}
+	sent("test chat", rules)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"too long": save("update", "chat", `"`+rules+`r"`), "blank": save("update", "chat", `" "`), "for a choice": save("update", "choose", `"x"`),
+	} {
+		if w.Code != 400 {
+			t.Errorf("%s: %d", name, w.Code)
+		}
+	}
+	restored, err := OpenProjects(s.path, s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask(restored, `{"feature":"chatbot","message":"x"}`, rules)
+}
+
 // The v1 model waits for a restart, so a level chosen for the new model must not reach
 // the old one, which may not know it. A new level for the same model works at once.
 func TestLegacyThinkingLevelFollowsItsModel(t *testing.T) {

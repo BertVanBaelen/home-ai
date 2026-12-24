@@ -67,6 +67,8 @@ An older Home AI answers 400 to `mcp_token`, because it refuses unknown fields.
 
 Added on 2026-12-24: a second optional field, `instructions`, is the application's system prompt, with the limits of `message`. The model gets it as a system message, with and without tools. The request page can then show the question by itself.
 
+Also added on 2026-12-24, at the owner's request: a chat function has its own system prompt, set on the management page (`prompt` in `projects.json`, at most 4096 bytes). It comes first, `instructions` after it. The test chat uses it.
+
 ### The loop
 - At most 5 model calls per question; the fifth forbids tools, so it ends with text: `tool_choice: "none"` for OpenAI and Gemini, no tools at all for an own server, because not every server knows `tool_choice`. At most 10 tool calls per question.
 - Every model call counts towards the daily limit, because the limit is a cost stop. The hint at that field says that one question can then use up to 5.
@@ -115,7 +117,7 @@ The full instructions, with a tested example server, are in `docs/mcp-for-apps.m
 | `journal_links` | none | the links between categories over the last 90 days, or that there is none |
 
   Kaleido counts and judges, the model only words it, as decided in the Ask page design. The definitions of good, bad, nights and links come from there.
-- **Instructions and message:** the rules for the answer and today's date go in `instructions`, the question (at most 300 characters) in `message`. No journal data.
+- **Instructions and message:** the fixed rules are the **Systeemprompt** of the function `chatbot` in Home AI, and Kaleido asks for that function. The language and today's date go in `instructions`, the question (at most 300 characters) in `message`. No journal data.
 - **Page:** one input, the answer as plain text, a stop button, a line for every failure, and above the input: "Je vraag en de gegevens die nodig zijn voor het antwoord gaan naar Home AI. Gebruikt Home AI een cloudmodel, dan verlaten ze je huis. Wie Home Assistant beheert, kan je vragen mogelijk lezen."
 - **Waiting:** the server waits 55 seconds for Home AI, the app 60.
 

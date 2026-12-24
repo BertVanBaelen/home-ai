@@ -11,7 +11,8 @@ import (
 const LogSize = 200
 
 // Each logged text is cut: a field of a choice at what a profile sends of it, a
-// text of a chat at more, so that a question and its instructions can be read whole.
+// text of a chat at more. A system prompt is never longer than its two parts of
+// 4096 bytes, so it is kept whole.
 const (
 	logTextRunes = 200
 	logChatRunes = 2000
@@ -57,7 +58,7 @@ type Lookup struct {
 type Entry struct {
 	Feature      string `json:"feature,omitempty"`
 	Question     string `json:"question,omitempty"`
-	Instructions string `json:"instructions,omitempty"` // the application's own, for a chat
+	Instructions string `json:"instructions,omitempty"` // the system prompt of a chat: the feature's and the application's
 	Reply        string `json:"reply,omitempty"`
 
 	At        time.Time `json:"at"`
@@ -139,7 +140,7 @@ func (l *Log) Record(e Entry) {
 			fields[k] = clipRunes(v, logTextRunes)
 		}
 		e.Fields = fields
-		e.Question, e.Instructions, e.Reply = clipRunes(e.Question, logChatRunes), clipRunes(e.Instructions, logChatRunes), clipRunes(e.Reply, logChatRunes)
+		e.Question, e.Reply = clipRunes(e.Question, logChatRunes), clipRunes(e.Reply, logChatRunes)
 	} else {
 		for i := range e.Lookups {
 			e.Lookups[i].Arguments = ""

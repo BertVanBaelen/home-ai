@@ -729,7 +729,7 @@ func TestUIPageShape(t *testing.T) {
 	}
 	// What became of a call to an application's tool, and the parts of a question.
 	for _, want := range []string{lookupRefused + ":", lookupError + ":", lookupEmpty + ":", lookupTooLarge + ":", lookupFailed + ":",
-		"Systeemprompt van de toepassing", "MCP-aanroepen", "e.lookups", "e.instructions"} {
+		"MCP-aanroepen", `field("Systeemprompt", prompt`, "De systeemprompt is te lang.", "e.lookups", "e.instructions"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}

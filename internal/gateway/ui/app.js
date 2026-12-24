@@ -125,7 +125,7 @@ function renderPrompt(e) {
   const d = el("details", "prompt");
   d.open = !closedPrompts.has(e.at);
   d.addEventListener("toggle", () => { if (d.open) closedPrompts.delete(e.at); else closedPrompts.add(e.at); });
-  d.append(el("summary", null, "Systeemprompt van de toepassing"), el("div", "text muted", e.instructions));
+  d.append(el("summary", null, "Systeemprompt"), el("div", "text muted", e.instructions));
   return d;
 }
 
@@ -705,8 +705,12 @@ function assignment(f, split, legacy, remove, changed) {
   const limit = field("Hoogstens tokens per antwoord", tokens, "Een token is een stukje van een woord. Nadenken telt mee. Leeg is de standaard: 1024, of 2048 voor Gemini 4. Antwoorden boven ongeveer 8000 tekens weigert Home AI altijd.");
   const effort = select([["", "Standaard"], ["minimal", "Minimaal"], ["low", "Laag"], ["medium", "Gemiddeld"], ["high", "Hoog"], ["xhigh", "Extra hoog"]], f.reasoning_effort);
   const level = field("Denkniveau", effort, "Hoger denkt langer na en kost meer tokens. Home AI wacht hoogstens 60 seconden op een antwoord. Standaard is laag voor Gemini 4; andere modellen kiezen zelf. Niet elk model kent elk niveau: test het na het opslaan.");
+  const prompt = el("textarea");
+  prompt.value = f.prompt || "";
+  const rules = field("Systeemprompt", prompt, "Vaste regels voor elk antwoord: de rol, de lengte, wat niet mag. Je toepassing kan er per vraag iets aan toevoegen, zoals de datum. Laat je dit leeg, dan krijgt het model alleen de regels die je toepassing zelf stuurt.");
   // Only for a model elsewhere, and only a chat answer has a limit to set.
   const showTuning = () => {
+    rules.hidden = kind.value !== "chat";
     level.hidden = effort.disabled = ["", "local"].includes(provider.value);
     limit.hidden = tokens.disabled = effort.disabled || kind.value !== "chat";
   };
@@ -744,7 +748,7 @@ function assignment(f, split, legacy, remove, changed) {
   }
   provider.addEventListener("change", models);
   models();
-  box.append(block("formgrid", field("Aanbieder", provider), holder), where, field("Wat doet het model?", kind), note, block("formgrid", level, limit),
+  box.append(block("formgrid", field("Aanbieder", provider), holder), where, field("Wat doet het model?", kind), note, rules, block("formgrid", level, limit),
     field("De toepassing mag dit model gebruiken", allowed, legacy
       ? "Alleen voor de nieuwe koppeling (v2). De bestaande koppeling (v1) werkt ook zonder dit vinkje."
       : "Staat dit uit, dan wordt je toepassing geweigerd. Zelf testen kan wel."));
@@ -752,7 +756,8 @@ function assignment(f, split, legacy, remove, changed) {
   return { box, id, kind, read: () => ({ id: split ? id.value : "", name: name.value.trim(), kind: kind.value,
     provider: provider.value, model: model.value.trim(), allowed: allowed.checked,
     max_tokens: tokens.disabled ? undefined : Number(tokens.value) || undefined,
-    reasoning_effort: effort.disabled ? undefined : effort.value || undefined }) };
+    reasoning_effort: effort.disabled ? undefined : effort.value || undefined,
+    prompt: kind.value === "chat" ? prompt.value.trim() || undefined : undefined }) };
 }
 
 function editProject(p, add = false, focusID) {
@@ -849,6 +854,10 @@ function editProject(p, add = false, focusID) {
       byId("problem").textContent = "Je koos ‘Kiezen uit een lijst’. Kies dan bovenaan ook de instructies voor je toepassing.";
       return;
     }
+    if (assignments.some(f => new TextEncoder().encode(f.prompt || "").length > 4096)) {
+      byId("problem").textContent = "De systeemprompt is te lang. Er passen 4096 tekens in; een letter met een accent telt voor twee.";
+      return;
+    }
     const routing = split ? { features: assignments, default: unnamed.value, v1: v1?.value || "" } : { root: assignments[0] };
     save(p ? "update" : "create", { id: id.value, name: name.value.trim(), daily_limit: Number(limit.value),
       profile: profile.value, show_requests: show.checked, mcp_url: mcp.value.trim(), ...routing }, "Project opgeslagen.", token);
@@ -924,6 +933,7 @@ function testChat(p, id, f) {
   activeThread = thread;
   testing.replaceChildren(block("box",
     el("p", "hint", "Hier test je of het model antwoordt, niet of je toepassing goed werkt. Je laatste drie berichten gaan mee als context. Elk bericht telt voor de daglimiet. Het gesprek blijft alleen in dit browsertabblad."
+      + (f.prompt ? " De systeemprompt van deze functie gaat mee, maar niet wat je toepassing er per vraag aan toevoegt." : "")
       + (p.mcp_url ? " De testchat kan niets opzoeken in de toepassing: dat kan alleen een vraag uit de toepassing zelf." : "")),
     list, form));
   redraw();
