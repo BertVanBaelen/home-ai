@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.5
 - **Aanvragen** shows a chat in parts: the question, the system prompt of the application, the answer, and next to it the list of MCP calls with their arguments, duration and size and whether they worked. What a call returned is never shown. Texts are cut after 2000 characters instead of 200. As before, texts only show with **Vragen en antwoorden tonen** on.
 - An application can send its system prompt separately from the question, in the optional field `instructions` of `/v2/chat`. Update Home AI before an application that uses it: an older version refuses the field.
 
