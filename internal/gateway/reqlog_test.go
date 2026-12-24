@@ -76,6 +76,9 @@ func TestLogText(t *testing.T) {
 		AnswerID: "7", AnswerLabel: "Eten > Brood", Options: 3,
 	}
 
+	full.Question, full.Reply, full.Instructions = "Slept well?", "Yes, like a rose.", "Answer in Dutch."
+	full.Lookups = []Lookup{{Tool: "days", Arguments: `{"from":"monday"}`, Bytes: 40, Millis: 12}}
+
 	t.Run("off: no text field survives, everything else does", func(t *testing.T) {
 		l := NewLog(10, false)
 		l.Record(full)
@@ -92,8 +95,11 @@ func TestLogText(t *testing.T) {
 			!got.At.Equal(want.At) || *got.TokensIn != 70 || *got.TokensOut != 6 {
 			t.Errorf("entry = %+v, want %+v", got, want)
 		}
+		if len(got.Lookups) != 1 || got.Lookups[0] != (Lookup{Tool: "days", Bytes: 40, Millis: 12}) || full.Lookups[0].Arguments == "" {
+			t.Errorf("lookups = %+v, the caller's own %+v", got.Lookups, full.Lookups)
+		}
 		raw, _ := json.Marshal(s)
-		for _, text := range []string{"Bakkerij", "Brood", "Eten", "fields", "direction", "answerLabel", "options"} {
+		for _, text := range []string{"Bakkerij", "Brood", "Eten", "fields", "direction", "answerLabel", "options", "Slept", "rose", "Dutch", "monday"} {
 			if strings.Contains(string(raw), text) {
 				t.Errorf("the JSON holds %q with the option off: %s", text, raw)
 			}
@@ -125,6 +131,18 @@ func TestLogText(t *testing.T) {
 		got := l.Snapshot(0, 0).Entries[0].Fields
 		if utf8.RuneCountInString(got["counterparty"]) != 200 || utf8.RuneCountInString(got["communication"]) != 200 || !utf8.ValidString(got["counterparty"]) {
 			t.Errorf("lengths = %d and %d runes, want 200 each", utf8.RuneCountInString(got["counterparty"]), utf8.RuneCountInString(got["communication"]))
+		}
+	})
+
+	t.Run("on: a chat text is cut at 2000 characters", func(t *testing.T) {
+		l := NewLog(10, true)
+		text := strings.Repeat("é", 3000)
+		l.Record(Entry{Question: text, Instructions: text, Reply: text, Lookups: []Lookup{{Tool: "days", Arguments: text}}})
+		e := l.Snapshot(0, 0).Entries[0]
+		for name, got := range map[string]string{"question": e.Question, "instructions": e.Instructions, "reply": e.Reply, "arguments": e.Lookups[0].Arguments} {
+			if utf8.RuneCountInString(got) != 2000 || !utf8.ValidString(got) {
+				t.Errorf("%s has %d characters", name, utf8.RuneCountInString(got))
+			}
 		}
 	})
 }

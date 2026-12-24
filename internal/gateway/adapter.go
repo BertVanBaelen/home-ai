@@ -160,8 +160,11 @@ type turn struct {
 	Reply   string `json:"reply"`
 }
 
-func (p Provider) chat(ctx context.Context, message string, history []turn) (string, Usage, error) {
+func (p Provider) chat(ctx context.Context, instructions, message string, history []turn) (string, Usage, error) {
 	var messages []map[string]string
+	if instructions != "" {
+		messages = append(messages, map[string]string{"role": "system", "content": instructions})
+	}
 	for _, pair := range history {
 		messages = append(messages, map[string]string{"role": "user", "content": pair.Message}, map[string]string{"role": "assistant", "content": pair.Reply})
 	}

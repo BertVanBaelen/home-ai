@@ -559,7 +559,7 @@ func TestUIScriptNeverBuildsHTML(t *testing.T) {
 	// Also allow form controls and their built-in validation, never URL or event properties.
 	// (No href, src, on... handler or markup property can be set from data.)
 	for _, m := range regexp.MustCompile(`\.([A-Za-z_]\w*)\s*\+?=[^=>]`).FindAllStringSubmatch(js, -1) {
-		if !slices.Contains([]string{"textContent", "className", "value", "hidden", "type", "checked", "disabled", "required", "pattern", "maxLength", "min", "max", "placeholder", "autocomplete", "readOnly"}, m[1]) {
+		if !slices.Contains([]string{"textContent", "className", "value", "hidden", "type", "checked", "disabled", "required", "pattern", "maxLength", "min", "max", "placeholder", "autocomplete", "readOnly", "open"}, m[1]) {
 			t.Errorf("app.js assigns unexpected property .%s", m[1])
 		}
 	}
@@ -727,10 +727,17 @@ func TestUIPageShape(t *testing.T) {
 			t.Errorf("app.js has no label for %q", outcome)
 		}
 	}
+	// What became of a call to an application's tool, and the parts of a question.
+	for _, want := range []string{lookupRefused + ":", lookupError + ":", lookupEmpty + ":", lookupTooLarge + ":", lookupFailed + ":",
+		"Systeemprompt van de toepassing", "MCP-aanroepen", "e.lookups", "e.instructions"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
 	// Who fills in an MCP address has to know where the data goes and who can read along.
 	for _, want := range []string{
 		"Tijdens een vraag haalt Home AI gegevens op bij deze toepassing en stuurt die naar het gekozen model. Bij een cloudmodel verlaten ze je huis.",
-		"Beheerders van Home Assistant kunnen deze vragen en antwoorden lezen, ook die van andere gebruikers van de toepassing.",
+		"Beheerders van Home Assistant kunnen de vragen, de antwoorden en wat het model opvroeg lezen, ook van andere gebruikers van de toepassing. De opgevraagde gegevens zelf staan er niet bij.",
 		"mcp_url:", "mcp_address:", "De dagelijkse limiet werd bereikt tijdens deze vraag.",
 	} {
 		if !strings.Contains(js, want) {

@@ -28,6 +28,14 @@ const OUTCOMES = {
 const COUNTED = {
   bad_request: { label: "Foute vraag van de toepassing", tone: "warn" },
 };
+// What went wrong with an MCP call, by the code the add-on records. Without a code the model got a result.
+const LOOKUP_PROBLEMS = {
+  refused: "geweigerd door de toepassing",
+  error: "fout gemeld door de toepassing",
+  empty: "geen resultaat",
+  too_large: "resultaat te groot",
+  failed: "mislukt",
+};
 // How a field of a request is labelled, by the name the profile gives it (an unknown name is shown as it is).
 const FIELD_LABELS = new Map([["counterparty", "Tegenpartij"], ["communication", "Mededeling"], ["direction", "Richting"]]);
 const DIRECTIONS = new Map([["in", "Ontvangen"], ["out", "Betaald"]]);
@@ -109,6 +117,50 @@ function renderQuestion(e, order) {
   return q;
 }
 
+const section = (title, ...children) => block("", el("div", "k", title), ...children);
+
+// The prompts the reader closed, by the time of their question: a new question draws the list again.
+const closedPrompts = new Set();
+function renderPrompt(e) {
+  const d = el("details", "prompt");
+  d.open = !closedPrompts.has(e.at);
+  d.addEventListener("toggle", () => { if (d.open) closedPrompts.delete(e.at); else closedPrompts.add(e.at); });
+  d.append(el("summary", null, "Systeemprompt van de toepassing"), el("div", "text muted", e.instructions));
+  return d;
+}
+
+const size = (n) => n < 1000 ? nf.format(n) + " bytes" : oneDecimal.format(n / 1000) + " kB";
+
+function describeArguments(text) {
+  try {
+    const pairs = Object.entries(JSON.parse(text));
+    if (!pairs.length) return "geen argumenten";
+    return pairs.map(([k, v]) => k + ": " + (typeof v === "string" ? v : JSON.stringify(v))).join(", ");
+  } catch {
+    return text; // cut off, so no JSON any more
+  }
+}
+
+// renderLookups lists what the model looked up in the application, in order.
+function renderLookups(e) {
+  const calls = e.lookups || [];
+  const box = section("MCP-aanroepen (" + nf.format(calls.length) + ")");
+  box.className = "lookups";
+  if (!calls.length) box.append(el("div", "muted small", "Het model zocht niets op."));
+  const list = el("ol");
+  for (const c of calls) {
+    const line = block("lookup", el("code", null, c.tool));
+    if (c.problem) line.append(el("span", "problem", LOOKUP_PROBLEMS[c.problem] || c.problem));
+    line.append(el("span", "muted", ms(c.millis) + (c.bytes ? " · " + size(c.bytes) : "")));
+    const item = el("li");
+    item.append(line);
+    if (c.arguments) item.append(el("div", "text muted", describeArguments(c.arguments)));
+    list.append(item);
+  }
+  if (calls.length) box.append(list);
+  return box;
+}
+
 function renderCard(e, showText, order) {
   let o = OUTCOMES[e.outcome] || { label: String(e.outcome), tone: "none" };
   const refused = e.outcome === "daily_limit" && !e.modelCalls;
@@ -120,13 +172,18 @@ function renderCard(e, showText, order) {
   if (showText) {
     const qa = el("div", "qa");
     if (e.question) {
-      qa.append(bubble("Toepassing", e.question, true), bubble("Antwoord", e.reply || o.answer));
+      const asked = section("Vraag", el("div", e.instructions ? "text big" : "text", e.question));
+      if (e.instructions) asked.append(renderPrompt(e));
+      const answered = section("Antwoord", el("div", "text", e.reply || o.answer));
+      if (e.modelCalls) answered.append(renderLookups(e));
+      qa.append(asked, answered);
     } else {
       qa.append(renderQuestion(e, order), renderAnswer(e, o));
     }
     card.append(qa);
   } else {
     card.append(el("p", "off", "Tekst staat uit. Zet het tonen aan bij ‘Bewerken’, of met show_requests voor een project uit Home Assistant."));
+    if (e.modelCalls) card.append(renderLookups(e));
   }
 
   const hasTokens = e.tokensIn != null || e.tokensOut != null;
@@ -139,10 +196,7 @@ function renderCard(e, showText, order) {
     el("span", null, "tokens " + tokens),
     el("span", null, "duur " + (refused ? DASH : ms(e.millis || 0))),
   );
-  if (e.modelCalls) {
-    foot.append(el("span", null, nf.format(e.modelCalls) + " keer geteld voor de daglimiet"),
-      el("span", null, e.tools ? "opgezocht met " + e.tools.join(", ") : "niets opgezocht"));
-  }
+  if (e.modelCalls) foot.append(el("span", null, nf.format(e.modelCalls) + " keer geteld voor de daglimiet"));
   card.append(foot);
   return card;
 }
@@ -158,6 +212,7 @@ function renderPicker(names, chosen) {
   document.getElementById("pick").hidden = names.length === 0;
 }
 
+let drawn = ""; // what the list shows now
 function render(data) {
   const names = data.clients || [];
   renderPicker(names, data.client || "");
@@ -170,7 +225,12 @@ function render(data) {
   document.getElementById("stats").replaceChildren(...(names.length ? renderStats(data.stats) : []));
   const entries = (data.entries || []).filter(e => !scope || e.feature === scope);
   const order = data.fieldOrder || [];
-  document.getElementById("list").replaceChildren(
+  // Drawn only when something changed, or every refresh would drop the reader's text selection and focus.
+  const list = document.getElementById("list");
+  const content = JSON.stringify([entries, data.showText, order]);
+  if (list.firstChild && drawn === content) return;
+  drawn = content;
+  list.replaceChildren(
     ...(entries.length
       ? entries.map((e) => renderCard(e, data.showText, order))
       : [el("p", "muted", "Je toepassing heeft nog niets gevraagd sinds Home AI startte. Testchats staan hier niet bij.")]),
@@ -706,7 +766,7 @@ function editProject(p, add = false, focusID) {
   const leaves = info("warn", "Waar gaan de gegevens heen?",
     "Tijdens een vraag haalt Home AI gegevens op bij deze toepassing en stuurt die naar het gekozen model. Bij een cloudmodel verlaten ze je huis.");
   const readers = info("warn", "Beheerders kunnen meelezen",
-    "Beheerders van Home Assistant kunnen deze vragen en antwoorden lezen, ook die van andere gebruikers van de toepassing.");
+    "Beheerders van Home Assistant kunnen de vragen, de antwoorden en wat het model opvroeg lezen, ook van andere gebruikers van de toepassing. De opgevraagde gegevens zelf staan er niet bij.");
   const warn = () => {
     leaves.hidden = !mcp.value.trim();
     readers.hidden = leaves.hidden || !show.checked;

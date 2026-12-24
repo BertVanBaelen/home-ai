@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -9,8 +10,12 @@ import (
 // LogSize is how many calls the request log of each client keeps for the page.
 const LogSize = 200
 
-// logTextRunes cuts each logged text: the page shows no more than this of a field.
-const logTextRunes = 200
+// Each logged text is cut: a field of a choice at what a profile sends of it, a
+// text of a chat at more, so that a question and its instructions can be read whole.
+const (
+	logTextRunes = 200
+	logChatRunes = 2000
+)
 
 // The outcomes of a call, as they appear in the log and on the page.
 const (
@@ -27,12 +32,34 @@ const (
 // listed. A failed sign-in (401) is no client's: see Logs.CountAuthFailure.
 const kindBadRequest = "bad_request"
 
-// Entry is one call. The text-bearing fields (Fields, AnswerID, AnswerLabel,
-// Options) are empty when the log keeps no text.
+// What the model got instead of a result, by what went wrong with a Lookup.
+const (
+	lookupRefused  = "refused"   // the application refused the call
+	lookupError    = "error"     // the tool reported an error, in its own words
+	lookupEmpty    = "empty"     // no text
+	lookupTooLarge = "too_large" // more text than the model may get
+	lookupFailed   = "failed"    // no usable answer: this ended the question
+)
+
+// Lookup is one call to a tool of the application that asks. What the tool gave
+// is a person's data and is never kept, only its size.
+type Lookup struct {
+	Tool      string `json:"tool"`
+	Arguments string `json:"arguments,omitempty"` // JSON written by the model, a text-bearing field
+	Problem   string `json:"problem,omitempty"`   // empty: the model got a result
+	Bytes     int    `json:"bytes,omitempty"`     // of the application's text that the model got
+	Millis    int64  `json:"millis"`
+}
+
+// Entry is one call. The text-bearing fields (Question, Instructions, Reply,
+// Fields, AnswerID, AnswerLabel, Options, a Lookup's Arguments) are empty when
+// the log keeps no text.
 type Entry struct {
-	Feature   string    `json:"feature,omitempty"`
-	Question  string    `json:"question,omitempty"`
-	Reply     string    `json:"reply,omitempty"`
+	Feature      string `json:"feature,omitempty"`
+	Question     string `json:"question,omitempty"`
+	Instructions string `json:"instructions,omitempty"` // the application's own, for a chat
+	Reply        string `json:"reply,omitempty"`
+
 	At        time.Time `json:"at"`
 	Outcome   string    `json:"outcome"`
 	Model     string    `json:"model"` // provider/model
@@ -45,9 +72,9 @@ type Entry struct {
 	AnswerLabel string            `json:"answerLabel,omitempty"`
 	Options     int               `json:"options,omitempty"` // how many options were offered
 
-	// A chat that looked things up in the application. Names and counts, no text of the call.
+	// A chat that may look things up in the application.
 	ModelCalls int      `json:"modelCalls,omitempty"`
-	Tools      []string `json:"tools,omitempty"` // the tools used, in order
+	Lookups    []Lookup `json:"lookups,omitempty"` // in order
 }
 
 // Stats are the figures since the add-on started. They hold no text.
@@ -97,21 +124,28 @@ func NewLog(size int, showText bool) *Log {
 
 // Record adds one call. It is the one place that decides what text is kept: with
 // showText off every text-bearing field is dropped here, with it on each field
-// is copied and cut at logTextRunes characters, so no caller can leak or bloat.
+// is copied and cut, so no caller can leak or bloat.
 func (l *Log) Record(e Entry) {
 	if l == nil {
 		return
 	}
+	e.Lookups = slices.Clone(e.Lookups)
 	if l.showText {
+		for i := range e.Lookups {
+			e.Lookups[i].Arguments = clipRunes(e.Lookups[i].Arguments, logChatRunes)
+		}
 		fields := make(map[string]string, len(e.Fields))
 		for k, v := range e.Fields {
 			fields[k] = clipRunes(v, logTextRunes)
 		}
 		e.Fields = fields
-		e.Question, e.Reply = clipRunes(e.Question, logTextRunes), clipRunes(e.Reply, logTextRunes)
+		e.Question, e.Instructions, e.Reply = clipRunes(e.Question, logChatRunes), clipRunes(e.Instructions, logChatRunes), clipRunes(e.Reply, logChatRunes)
 	} else {
+		for i := range e.Lookups {
+			e.Lookups[i].Arguments = ""
+		}
 		e.Fields, e.AnswerID, e.AnswerLabel, e.Options = nil, "", "", 0
-		e.Question, e.Reply = "", ""
+		e.Question, e.Instructions, e.Reply = "", "", ""
 	}
 
 	l.mu.Lock()

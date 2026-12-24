@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -132,8 +133,8 @@ func TestMCPWire(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Name != "days" || list[0].Description != "What was written." || !strings.Contains(string(list[0].InputSchema), `"from"`) {
 		t.Fatalf("list: %+v, %v", list, err)
 	}
-	text, err := m.call(t.Context(), "days", json.RawMessage(`{"from":"2026-12-14"}`))
-	if err != nil || text != "14 dec: slept badly" {
+	text, problem, err := m.call(t.Context(), "days", json.RawMessage(`{"from":"2026-12-14"}`))
+	if err != nil || problem != "" || text != "14 dec: slept badly" {
 		t.Fatalf("call: %q, %v", text, err)
 	}
 	const meta = `"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}`
@@ -185,8 +186,11 @@ func TestMCPFailures(t *testing.T) {
 			m := testApp(t, h)
 			_, err := m.tools(t.Context())
 			fails(t, m, err)
-			_, err = m.call(t.Context(), "days", json.RawMessage(`{}`))
+			_, problem, err := m.call(t.Context(), "days", json.RawMessage(`{}`))
 			fails(t, m, err)
+			if problem != lookupFailed {
+				t.Errorf("problem %q", problem)
+			}
 		})
 	}
 	if followed {
@@ -233,21 +237,21 @@ func TestMCPFailures(t *testing.T) {
 		return rpcResult(`{"content":[{"type":"text","text":"` + s + `"}],"isError":true}`)
 	}
 	for name, tc := range map[string]struct {
-		h    http.HandlerFunc
-		want string
+		h             http.HandlerFunc
+		want, problem string
 	}{
-		"tool error":    {answer(200, text("Give a date.")), "Give a date."},
-		"refused, 200":  {answer(200, refused), toolRefused},
-		"refused, 400":  {answer(400, refused), toolRefused},
-		"no text":       {answer(200, rpcResult(`{"content":[{"type":"image","data":"x"}]}`)), toolEmpty},
-		"text too long": {answer(200, text(strings.Repeat("x", maxToolText+1))), toolTooLarge},
-		"body too long": {answer(200, text(strings.Repeat("x", maxMCPBytes))), toolTooLarge},
-		"longest text":  {answer(200, text(strings.Repeat("x", maxToolText))), strings.Repeat("x", maxToolText)},
-		"two texts":     {answer(200, rpcResult(`{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}`)), "a\nb"},
+		"tool error":    {answer(200, text("Give a date.")), "Give a date.", lookupError},
+		"refused, 200":  {answer(200, refused), toolRefused, lookupRefused},
+		"refused, 400":  {answer(400, refused), toolRefused, lookupRefused},
+		"no text":       {answer(200, rpcResult(`{"content":[{"type":"image","data":"x"}]}`)), toolEmpty, lookupEmpty},
+		"text too long": {answer(200, text(strings.Repeat("x", maxToolText+1))), toolTooLarge, lookupTooLarge},
+		"body too long": {answer(200, text(strings.Repeat("x", maxMCPBytes))), toolTooLarge, lookupTooLarge},
+		"longest text":  {answer(200, text(strings.Repeat("x", maxToolText))), strings.Repeat("x", maxToolText), lookupError},
+		"two texts":     {answer(200, rpcResult(`{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}`)), "a\nb", ""},
 	} {
 		t.Run("call "+name, func(t *testing.T) {
-			if got, err := testApp(t, tc.h).call(t.Context(), "days", json.RawMessage(`{}`)); err != nil || got != tc.want {
-				t.Errorf("got %.80q, %v", got, err)
+			if got, problem, err := testApp(t, tc.h).call(t.Context(), "days", json.RawMessage(`{}`)); err != nil || got != tc.want || problem != tc.problem {
+				t.Errorf("got %.80q, problem %q, %v", got, problem, err)
 			}
 		})
 	}
@@ -308,12 +312,12 @@ func TestToolLoop(t *testing.T) {
 	p, got := script(t, first, withUsage("You slept badly.", `{"prompt_tokens":20,"completion_tokens":5}`))
 	var called []string
 	m := daysApp(t, func(args string) string { called = append(called, args); return rpcResult(daysReply) })
-	reply, used, err := p.chatWithTools(t.Context(), "How did I sleep?", m, free)
+	reply, used, err := p.chatWithTools(t.Context(), "Be brief.", "How did I sleep?", m, free)
 	if err != nil || reply != "You slept badly." {
 		t.Fatalf("%q, %v", reply, err)
 	}
-	if used.Calls != 2 || strings.Join(used.Names, ",") != "days" || deref(used.In) != "30" || deref(used.Out) != "6" {
-		t.Errorf("used %d calls, tools %v, tokens %s/%s", used.Calls, used.Names, deref(used.In), deref(used.Out))
+	if used.Calls != 2 || used.names() != "days" || deref(used.In) != "30" || deref(used.Out) != "6" {
+		t.Errorf("used %d calls, tools %v, tokens %s/%s", used.Calls, used.Lookups, deref(used.In), deref(used.Out))
 	}
 	if strings.Join(called, "|") != `{"from":"2026-12-14"}` {
 		t.Errorf("the application got %v", called)
@@ -327,7 +331,10 @@ func TestToolLoop(t *testing.T) {
 		Choices []struct{ Message map[string]any }
 	}
 	json.Unmarshal([]byte(first), &sent)
-	want := []map[string]any{{"role": "user", "content": "How did I sleep?"}, sent.Choices[0].Message,
+	if len(used.Lookups) != 1 || used.Lookups[0].Arguments != `{"from":"2026-12-14"}` || used.Lookups[0].Problem != "" || used.Lookups[0].Bytes != len("14 dec: slept badly") {
+		t.Errorf("lookups %+v", used.Lookups)
+	}
+	want := []map[string]any{{"role": "system", "content": "Be brief."}, {"role": "user", "content": "How did I sleep?"}, sent.Choices[0].Message,
 		{"role": "tool", "tool_call_id": "call-0", "content": "14 dec: slept badly"}}
 	if fmt.Sprint(b[1].Messages) != fmt.Sprint(want) {
 		t.Errorf("second request has %v\nwant %v", b[1].Messages, want)
@@ -344,7 +351,7 @@ func TestToolLoopBounds(t *testing.T) {
 		ran = 0
 		p, got := script(t, more, more, more, more, completion("Enough."))
 		p.Name = name
-		reply, used, err := p.chatWithTools(t.Context(), "x", m, free)
+		reply, used, err := p.chatWithTools(t.Context(), "", "x", m, free)
 		if err != nil || reply != "Enough." || used.Calls != 5 || len(*got) != 5 || ran != 4 {
 			t.Fatalf("%s: %q, %v after %d model calls and %d tools", name, reply, err, used.Calls, ran)
 		}
@@ -361,7 +368,7 @@ func TestToolLoopBounds(t *testing.T) {
 		eleven = append(eleven, "days", "{}")
 	}
 	p, got := script(t, asks(eleven...), completion("Done."))
-	reply, used, err := p.chatWithTools(t.Context(), "x", m, free)
+	reply, used, err := p.chatWithTools(t.Context(), "", "x", m, free)
 	if err != nil || reply != "Done." || ran != 10 {
 		t.Fatalf("%q, %v after %d tools", reply, err, ran)
 	}
@@ -372,7 +379,7 @@ func TestToolLoopBounds(t *testing.T) {
 
 	for name, answer := range map[string]string{"empty": completion(" "), "too long": completion(strings.Repeat("x", 8193))} {
 		p, _ = script(t, answer)
-		if _, _, err = p.chatWithTools(t.Context(), "x", m, free); !errors.Is(err, errUnreadable) {
+		if _, _, err = p.chatWithTools(t.Context(), "", "x", m, free); !errors.Is(err, errUnreadable) {
 			t.Errorf("%s answer: %v", name, err)
 		}
 	}
@@ -386,13 +393,13 @@ func TestToolLoopBounds(t *testing.T) {
 		}
 		return nil
 	}
-	if _, used, err = p.chatWithTools(t.Context(), "x", m, take); !errors.Is(err, ErrDailyLimit) || used.Calls != 2 || len(*got) != 2 {
+	if _, used, err = p.chatWithTools(t.Context(), "", "x", m, take); !errors.Is(err, ErrDailyLimit) || used.Calls != 2 || len(*got) != 2 {
 		t.Errorf("limit: %v after %d calls", err, used.Calls)
 	}
 
 	asked := false
 	m = testApp(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) })
-	if _, used, err = p.chatWithTools(t.Context(), "x", m, func() error { asked = true; return nil }); !errors.Is(err, errMCP) || asked || used.Calls != 0 {
+	if _, used, err = p.chatWithTools(t.Context(), "", "x", m, func() error { asked = true; return nil }); !errors.Is(err, errMCP) || asked || used.Calls != 0 {
 		t.Errorf("without tools: %v, limit asked: %v", err, asked)
 	}
 }
@@ -401,9 +408,9 @@ func TestToolLoopModelMistakes(t *testing.T) {
 	p, got := script(t, asks("made_up", "{}", "days", "[]", "days", "nope", "days", ""), completion("Done."))
 	var called []string
 	m := daysApp(t, func(args string) string { called = append(called, args); return rpcResult(daysReply) })
-	_, used, err := p.chatWithTools(t.Context(), "x", m, free)
-	if err != nil || strings.Join(called, "|") != "{}" || strings.Join(used.Names, ",") != "days" {
-		t.Fatalf("%v, the application got %v, used %v", err, called, used.Names)
+	_, used, err := p.chatWithTools(t.Context(), "", "x", m, free)
+	if err != nil || strings.Join(called, "|") != "{}" || used.names() != "days" {
+		t.Fatalf("%v, the application got %v, used %v", err, called, used.Lookups)
 	}
 	for i, want := range []string{toolUnknown, toolNoObject, toolNoObject, "14 dec: slept badly"} {
 		if c := (*got)[1].Messages[2+i]["content"]; c != want {
@@ -412,12 +419,37 @@ func TestToolLoopModelMistakes(t *testing.T) {
 	}
 }
 
+// A call that got no result is listed too, without a size: the texts the model gets instead are our own.
+func TestToolLoopListsFailedCalls(t *testing.T) {
+	p, _ := script(t, asks("days", "{}", "days", `{"from":"gone"}`))
+	m := testApp(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		switch {
+		case r.Header.Get("Mcp-Method") == "tools/list":
+			io.WriteString(w, rpcResult(daysList))
+		case strings.Contains(string(raw), "gone"):
+			w.WriteHeader(503)
+		default:
+			w.WriteHeader(400)
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"no"}}`)
+		}
+	})
+	_, used, err := p.chatWithTools(t.Context(), "", "x", m, free)
+	for i := range used.Lookups {
+		used.Lookups[i].Millis = 0
+	}
+	want := []Lookup{{Tool: "days", Arguments: "{}", Problem: lookupRefused}, {Tool: "days", Arguments: `{"from":"gone"}`, Problem: lookupFailed}}
+	if !errors.Is(err, errMCP) || !slices.Equal(used.Lookups, want) {
+		t.Errorf("%v, lookups %+v", err, used.Lookups)
+	}
+}
+
 // Some servers send the arguments as an object instead of a string that holds one.
 func TestToolLoopObjectArguments(t *testing.T) {
 	p, _ := script(t, strings.Replace(asks("days", "OBJECT"), `"OBJECT"`, `{"from":"2026-12-14"}`, 1), completion("Done."))
 	var called string
 	m := daysApp(t, func(args string) string { called = args; return rpcResult(daysReply) })
-	if reply, _, err := p.chatWithTools(t.Context(), "x", m, free); err != nil || reply != "Done." || called != `{"from":"2026-12-14"}` {
+	if reply, _, err := p.chatWithTools(t.Context(), "", "x", m, free); err != nil || reply != "Done." || called != `{"from":"2026-12-14"}` {
 		t.Errorf("%q, %v, the application got %s", reply, err, called)
 	}
 }
@@ -455,7 +487,7 @@ func TestToolLoopTime(t *testing.T) {
 			return asks(calls...)
 		})}
 		start := time.Now()
-		reply, used, err := p.chatWithTools(ctx, "x", mcpClient{url: "http://app/mcp", token: appToken, http: answerAfter(app, list)}, free)
+		reply, used, err := p.chatWithTools(ctx, "", "x", mcpClient{url: "http://app/mcp", token: appToken, http: answerAfter(app, list)}, free)
 		return reply, used, time.Since(start), err
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -472,8 +504,8 @@ func TestToolLoopTime(t *testing.T) {
 		}
 		// 9 s for the list, 1 s for the model, then three tools of 9 s; at 37 s the other two are skipped.
 		calls = []string{"days", "{}", "days", "{}", "days", "{}", "days", "{}", "days", "{}"}
-		if reply, used, took, err := run(t.Context(), time.Second, 9*time.Second, &offered); err != nil || reply != "Done." || len(used.Names) != 3 || took != 38*time.Second {
-			t.Errorf("slow tools in one answer: %q, %v after %v and %d tools", reply, err, took, len(used.Names))
+		if reply, used, took, err := run(t.Context(), time.Second, 9*time.Second, &offered); err != nil || reply != "Done." || len(used.Lookups) != 3 || took != 38*time.Second {
+			t.Errorf("slow tools in one answer: %q, %v after %v and %d tools", reply, err, took, len(used.Lookups))
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 		defer cancel()
@@ -521,7 +553,7 @@ func TestChatWithAppData(t *testing.T) {
 	var log bytes.Buffer
 	l := NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now)
 	g := rig{h: s.Handler(l, slog.New(slog.NewTextHandler(&log, nil)))}
-	const question = `{"message":"private-question","mcp_token":"` + appToken + `"}`
+	const question = `{"instructions":"private-instructions","message":"private-question","mcp_token":"` + appToken + `"}`
 
 	for name, tc := range map[string]struct {
 		secret, body string
@@ -551,8 +583,12 @@ func TestChatWithAppData(t *testing.T) {
 		t.Errorf("%d calls counted, want 2", used)
 	}
 	snapshot := func() Snapshot { return s.find("app").log.Snapshot(0, 0) }
-	if e := snapshot().Entries[0]; e.Outcome != outAnswered || e.ModelCalls != 2 || strings.Join(e.Tools, ",") != "days" || e.Reply != "private-reply" {
+	if e := snapshot().Entries[0]; e.Outcome != outAnswered || e.ModelCalls != 2 || e.Question != "private-question" || e.Instructions != "private-instructions" || e.Reply != "private-reply" ||
+		len(e.Lookups) != 1 || e.Lookups[0].Tool != "days" || e.Lookups[0].Arguments != `{"from":"private-args"}` || e.Lookups[0].Bytes != len("private-result") {
 		t.Errorf("entry %+v", e)
+	}
+	if !strings.Contains(bodies[0], `{"content":"private-instructions","role":"system"},{"content":"private-question","role":"user"}`) {
+		t.Errorf("the model got %s", bodies[0])
 	}
 
 	// Without a token it is the chat it always was.
@@ -560,7 +596,7 @@ func TestChatWithAppData(t *testing.T) {
 	if code, body := g.do("POST", "/v2/chat", secret, `{"message":"x"}`); code != 200 || body != `{"reply":"plain"}` || appCalls != 0 || strings.Contains(bodies[0], "tool") {
 		t.Errorf("chat without a token: %d %s, sent %s", code, body, bodies)
 	}
-	if e := snapshot().Entries[0]; e.ModelCalls != 0 || e.Tools != nil {
+	if e := snapshot().Entries[0]; e.ModelCalls != 0 || e.Lookups != nil || e.Instructions != "" || strings.Contains(bodies[0], "system") {
 		t.Errorf("entry without a token %+v", e)
 	}
 
@@ -594,14 +630,48 @@ func TestChatWithAppData(t *testing.T) {
 	page, _ := json.Marshal(snapshot())
 	file, _ := os.ReadFile(s.path)
 	for name, text := range map[string]string{"log": out, "request page": string(page), "settings": string(file)} {
-		for _, private := range []string{appToken, "private-args", "private-result", "private-invention"} {
+		// Not even with the texts shown: the token, a result, and a tool that the model made up.
+		for _, private := range []string{appToken, "private-result", "private-invention"} {
 			if strings.Contains(text, private) {
 				t.Errorf("the %s holds %s", name, private)
 			}
 		}
 	}
+	if strings.Contains(string(file), "private-") {
+		t.Error("the settings hold text of a call")
+	}
 	if strings.Contains(out, "private-") || strings.Contains(out, m.url) {
 		t.Errorf("the log holds text of a call:\n%s", out)
+	}
+}
+
+// An application's own instructions reach the model as such, apart from the question.
+func TestChatInstructions(t *testing.T) {
+	var bodies []string
+	stub := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		io.WriteString(w, completion("Hi."))
+	})
+	s := projectStore(t, Config{Provider: "custom", BaseURL: stub.BaseURL, Model: "m"})
+	secret, err := s.create(Project{ID: "app", DailyLimit: 5, Root: &Feature{Kind: KindChat, Allowed: true, Provider: "custom", Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := rig{h: s.Handler(NewLimiter(filepath.Join(t.TempDir(), "limit"), time.Now), slog.Default())}
+	for body, want := range map[string]int{
+		`{"instructions":" ","message":"x"}`:                                 400,
+		`{"instructions":7,"message":"x"}`:                                   400,
+		`{"instructions":"x"}`:                                               400,
+		`{"instructions":"` + strings.Repeat("a", 4097) + `","message":"x"}`: 400,
+		`{"instructions":"` + strings.Repeat("a", 4096) + `","message":"x"}`: 200,
+	} {
+		if code, _ := g.do("POST", "/v2/chat", secret, body); code != want {
+			t.Errorf("%.40s: %d, want %d", body, code, want)
+		}
+	}
+	if len(bodies) != 1 || !strings.Contains(bodies[0], `aaa","role":"system"},{"content":"x","role":"user"}`) {
+		t.Errorf("the model got %d requests: %.300s", len(bodies), bodies)
 	}
 }
 

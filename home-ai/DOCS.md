@@ -11,7 +11,7 @@ Start Home AI and open **Home AI** in the sidebar as an administrator. The manag
 - **Projecten:** choose *Nieuw project*, set a stable ID, optional display name and daily limit. Choose the provider and model (exact model ID for a remote provider), and a task. Enable application access explicitly. Copy the one-time secret to your client. Generating a replacement invalidates the old one immediately for a sidebar-created project. For an HA client the generator only proposes a replacement: set it in both add-ons yourself.
 - **MCP-adres van de toepassing** lets the model look things up in the application while it answers a question of that application. Leave it empty when the application has no MCP server; otherwise copy the address from the application's log. It must be on your own network. The application sends a token with each question, and Home AI returns it with every lookup, so the application knows whose data it may give; Home AI does not store the token or know the person. Before you fill it in:
   - Home AI sends what it looks up to the chosen model. With a cloud model it leaves your house. The application's documentation says what it can give.
-  - With **Vragen en antwoorden tonen** on, every administrator of Home Assistant can read the questions and answers, also those of other people who use the application.
+  - With **Vragen en antwoorden tonen** on, every administrator of Home Assistant can read the questions, the answers and what the model asked for, also those of other people who use the application. The data that came back is not on the page.
   - Every call to the model counts towards the daily limit, and one question can take up to 5. A question takes at most 50 seconds.
   - Use a model that can call tools. Some newer OpenAI models do not accept tools the way Home AI asks for them; then the log says `provider returned status 400`. The small local models have not been tried with it.
   - Clear the address before you go back to version 0.2.3 or older, which will not start with it.
@@ -135,8 +135,9 @@ The full text is section 10 of the [contract](https://github.com/BertVanBaelen/h
 ## The request page
 **Home AI** shows the hostname below the projects. Open **Statistieken per project** to select a client and see today's count, durations, tokens and outcomes since startup, and the gateway-wide count of failed sign-ins. **Aanvragen en test** shows the latest 200 calls per project, newest first, with time, feature, actual model, duration, outcome and available token counts. The log refreshes every 10 seconds.
 
-- **`show_requests` off (default):** a client's cards show no text.
-- **`show_requests` on for a client:** its cards also show clipped choice fields, option count and result, or up to 200 characters each of the chat question and answer.
+- **`show_requests` off (default):** a client's cards show no text. For a question that looked things up in the application they do show which tools were called, how long each took, the size of the result and whether it worked.
+- **`show_requests` on for a client:** the cards of a choice also show the clipped fields, the option count and the result. Those of a chat show the question, the application's system prompt when it sends one separately, the answer and the arguments of each lookup, up to 2000 characters each.
+- **What a tool returned is never shown,** only its size: it is data of the person who asked, and other administrators can open this page.
 - **The text lives in memory only, and only while the option is on.** It is never written to disk and never to the log, and it is gone when the add-on restarts or stops.
 - **Only Home Assistant administrators see the page** (`panel_admin`), and the add-on answers nothing on that port except Home Assistant's own Supervisor.
 - **Names of people in free text can appear on it.** With `show_requests` on, a person's name in a client's text shows up on this page. Switch it on to look into a problem, and off again afterwards.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **Aanvragen** shows a chat in parts: the question, the system prompt of the application, the answer, and next to it the list of MCP calls with their arguments, duration and size and whether they worked. What a call returned is never shown. Texts are cut after 2000 characters instead of 200. As before, texts only show with **Vragen en antwoorden tonen** on.
+- An application can send its system prompt separately from the question, in the optional field `instructions` of `/v2/chat`. Update Home AI before an application that uses it: an older version refuses the field.
+
 ## 0.2.4
 - An application can let the model look things up in its own data while it answers a question. Fill in its address at the project under **MCP-adres van de toepassing**. The application decides per question whose data that is; Home AI only calls it during a question of that application. Every call to the model counts towards the daily limit, up to 5 per question. How to build the application's side is in `docs/mcp-for-apps.md` of the repository. Clear the address before you go back to an older version: it refuses settings it does not know and will not start.
 

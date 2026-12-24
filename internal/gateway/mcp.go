@@ -107,22 +107,24 @@ func (m mcpClient) tools(ctx context.Context) ([]mcpTool, error) {
 }
 
 // call runs one tool and returns the text for the model. A tool that reports an
-// error or refuses the arguments gives text too: the model may try again.
-func (m mcpClient) call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+// error or refuses the arguments gives text too: the model may try again. problem
+// is one of the lookup constants, empty when the text is a result.
+func (m mcpClient) call(ctx context.Context, name string, args json.RawMessage) (text, problem string, err error) {
 	raw, err := m.post(ctx, "tools/call", name, map[string]any{"name": name, "arguments": args})
 	switch {
 	case errors.Is(err, errMCPRefused):
-		return toolRefused, nil
+		return toolRefused, lookupRefused, nil
 	case errors.Is(err, errMCPTooLarge):
-		return toolTooLarge, nil
+		return toolTooLarge, lookupTooLarge, nil
 	case err != nil:
-		return "", err
+		return "", lookupFailed, err
 	}
 	var result struct {
 		Content []struct{ Type, Text string } `json:"content"`
+		IsError bool                          `json:"isError"`
 	}
 	if json.Unmarshal(raw, &result) != nil {
-		return "", errMCPUnusable
+		return "", lookupFailed, errMCPUnusable
 	}
 	var texts []string
 	for _, c := range result.Content {
@@ -130,14 +132,16 @@ func (m mcpClient) call(ctx context.Context, name string, args json.RawMessage) 
 			texts = append(texts, c.Text)
 		}
 	}
-	text := strings.Join(texts, "\n")
+	text = strings.Join(texts, "\n")
 	switch {
 	case strings.TrimSpace(text) == "":
-		return toolEmpty, nil
+		return toolEmpty, lookupEmpty, nil
 	case len(text) > maxToolText:
-		return toolTooLarge, nil
+		return toolTooLarge, lookupTooLarge, nil
+	case result.IsError:
+		return text, lookupError, nil
 	}
-	return text, nil
+	return text, "", nil
 }
 
 // post makes one MCP call and returns its result. name is the tool, for tools/call.
@@ -212,18 +216,26 @@ func isObject(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &o) == nil && o != nil
 }
 
-// toolUse is what one question took. It holds no text of the call: Names are
-// names the application offered, never one the model made up.
+// toolUse is what one question took. Lookups are the calls the application got,
+// so their names are names it offered, never one the model made up.
 type toolUse struct {
 	Usage
-	Calls int // model calls
-	Names []string
+	Calls   int // model calls
+	Lookups []Lookup
+}
+
+func (u toolUse) names() string {
+	var names []string
+	for _, l := range u.Lookups {
+		names = append(names, l.Tool)
+	}
+	return strings.Join(names, ",")
 }
 
 // chatWithTools answers message while the model may look things up with the tools
 // of the application behind m. take is asked before every model call and ends the
 // question with its own error. The token never reaches the model.
-func (p Provider) chatWithTools(ctx context.Context, message string, m mcpClient, take func() error) (reply string, used toolUse, err error) {
+func (p Provider) chatWithTools(ctx context.Context, instructions, message string, m mcpClient, take func() error) (reply string, used toolUse, err error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, questionTime)
 	defer cancel()
@@ -238,7 +250,11 @@ func (p Provider) chatWithTools(ctx context.Context, message string, m mcpClient
 			"name": t.Name, "description": t.Description, "parameters": t.InputSchema,
 		}}
 	}
-	messages := []any{map[string]string{"role": "user", "content": message}}
+	var messages []any
+	if instructions != "" {
+		messages = append(messages, map[string]string{"role": "system", "content": instructions})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": message})
 	left := maxToolCalls
 	spent := func() bool { return left == 0 || time.Since(start) >= toolTime }
 	for {
@@ -308,8 +324,15 @@ func (p Provider) chatWithTools(ctx context.Context, message string, m mcpClient
 			case !isObject(args):
 				text = toolNoObject
 			default:
-				used.Names = append(used.Names, c.Function.Name)
-				if text, err = m.call(ctx, c.Function.Name, args); err != nil {
+				look := Lookup{Tool: c.Function.Name, Arguments: string(args)}
+				began := time.Now()
+				text, look.Problem, err = m.call(ctx, look.Tool, args)
+				look.Millis = time.Since(began).Milliseconds()
+				if look.Problem == "" || look.Problem == lookupError {
+					look.Bytes = len(text)
+				}
+				used.Lookups = append(used.Lookups, look)
+				if err != nil {
 					return "", used, err
 				}
 			}
