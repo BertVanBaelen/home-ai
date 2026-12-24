@@ -36,6 +36,16 @@ type Feature struct {
 	// Chat only: a choice cut off halfway would count as "no answer".
 	MaxTokens int    `json:"max_tokens,omitempty"`
 	Effort    string `json:"reasoning_effort,omitempty"`
+	Prompt    string `json:"prompt,omitempty"` // chat only: the administrator's rules for every answer
+}
+
+// system is the whole system prompt: the feature's own, then what the application
+// adds to this one question, such as the date.
+func (f Feature) system(added string) string {
+	if f.Prompt == "" || added == "" {
+		return f.Prompt + added
+	}
+	return f.Prompt + "\n\n" + added
 }
 
 // A root assignment never doubles as a fallback for named features.
@@ -248,6 +258,9 @@ func (s *Projects) build(d settings) ([]account, error) {
 				return nil, errors.New("invalid feature or profile")
 			}
 			ids[id] = true
+			if f.Prompt != "" && (f.Kind != KindChat || !validMessage(f.Prompt)) {
+				return nil, errors.New("invalid system prompt")
+			}
 			if f.Provider == "" && base == nil && a.legacy && !seen[strings.ToLower(p.ID)] {
 				continue
 			}

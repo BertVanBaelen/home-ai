@@ -65,6 +65,10 @@ A project gets one optional setting, the MCP address, for example `http://<host>
 
 An older Home AI answers 400 to `mcp_token`, because it refuses unknown fields.
 
+Added on 2026-12-24: a second optional field, `instructions`, is the application's system prompt, with the limits of `message`. The model gets it as a system message, with and without tools. The request page can then show the question by itself.
+
+Also added on 2026-12-24, at the owner's request: a chat function has its own system prompt, set on the management page (`prompt` in `projects.json`, at most 4096 bytes). It comes first, `instructions` after it. The test chat uses it.
+
 ### The loop
 - At most 5 model calls per question; the fifth forbids tools, so it ends with text: `tool_choice: "none"` for OpenAI and Gemini, no tools at all for an own server, because not every server knows `tool_choice`. At most 10 tool calls per question.
 - Every model call counts towards the daily limit, because the limit is a cost stop. The hint at that field says that one question can then use up to 5.
@@ -82,12 +86,13 @@ Three deliberate differences from the standard, because both ends are ours: a be
 ### Safety
 - The token is in the `Authorization` header to the project's MCP address and nowhere else: not in what the model gets, the log, the request page, an error or a file.
 - Redirects are not followed, so the token cannot travel on.
-- The operational log and the request page get the number of model calls and the names of the tools used, never arguments or results.
+- The operational log gets the number of model calls and the names of the tools used, never arguments or results.
+- The request page lists every call to a tool: name, duration, size of the result and what went wrong. The arguments are there only with "Vragen en antwoorden tonen" on, in memory. Results are never kept or shown. (Changed on 2026-12-24, after the first test: arguments were left out before.)
 - The test chat has no person and therefore no token. It never uses tools, and says so for a project with an MCP address.
 
 ### Warnings on the management page
 - At the MCP address, as soon as one is filled in: "Tijdens een vraag haalt Home AI gegevens op bij deze toepassing en stuurt die naar het gekozen model. Bij een cloudmodel verlaten ze je huis."
-- When "Vragen en antwoorden tonen bij Aanvragen" is on and there is an MCP address: "Beheerders van Home Assistant kunnen deze vragen en antwoorden lezen, ook die van andere gebruikers van de toepassing."
+- When "Vragen en antwoorden tonen bij Aanvragen" is on and there is an MCP address: "Beheerders van Home Assistant kunnen de vragen, de antwoorden en wat het model opvroeg lezen, ook van andere gebruikers van de toepassing. De opgevraagde gegevens zelf staan er niet bij."
 
 ## Part 2: what every application must do
 The full instructions, with a tested example server, are in `docs/mcp-for-apps.md`. In short:
@@ -112,7 +117,7 @@ The full instructions, with a tested example server, are in `docs/mcp-for-apps.m
 | `journal_links` | none | the links between categories over the last 90 days, or that there is none |
 
   Kaleido counts and judges, the model only words it, as decided in the Ask page design. The definitions of good, bad, nights and links come from there.
-- **Message:** the rules for the answer, today's date and the question (at most 300 characters). No journal data.
+- **Instructions and message:** the fixed rules are the **Systeemprompt** of the function `chatbot` in Home AI, and Kaleido asks for that function. The language and today's date go in `instructions`, the question (at most 300 characters) in `message`. No journal data.
 - **Page:** one input, the answer as plain text, a stop button, a line for every failure, and above the input: "Je vraag en de gegevens die nodig zijn voor het antwoord gaan naar Home AI. Gebruikt Home AI een cloudmodel, dan verlaten ze je huis. Wie Home Assistant beheert, kan je vragen mogelijk lezen."
 - **Waiting:** the server waits 55 seconds for Home AI, the app 60.
 

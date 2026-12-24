@@ -256,11 +256,12 @@ func (q *questionToken) UnmarshalJSON(raw []byte) error {
 func (h *handler) v2Chat(w http.ResponseWriter, r *http.Request) {
 	a := r.Context().Value(clientKey{}).(*account)
 	var req struct {
-		Feature  featureID     `json:"feature"`
-		Message  string        `json:"message"`
-		MCPToken questionToken `json:"mcp_token"`
+		Feature      featureID     `json:"feature"`
+		Instructions string        `json:"instructions"`
+		Message      string        `json:"message"`
+		MCPToken     questionToken `json:"mcp_token"`
 	}
-	if !decodeBody(w, r, &req) || !validMessage(req.Message) {
+	if !decodeBody(w, r, &req) || !validMessage(req.Message) || req.Instructions != "" && !validMessage(req.Instructions) {
 		a.log.Count(kindBadRequest)
 		h.send(w, r, 400, "bad_request")
 		return
@@ -274,7 +275,7 @@ func (h *handler) v2Chat(w http.ResponseWriter, r *http.Request) {
 	if req.MCPToken != "" {
 		app = &mcpClient{url: a.mcp, token: string(req.MCPToken), http: newClient()}
 	}
-	h.runChat(w, r, a.client, p, f.ID, a.log, req.Message, nil, app)
+	h.runChat(w, r, a.client, p, f.ID, a.log, f.system(req.Instructions), req.Message, nil, app)
 }
 
 func validMessage(message string) bool {
@@ -283,8 +284,8 @@ func validMessage(message string) bool {
 
 // runChat answers one chat. With app the model may look things up in the
 // application that asks, and history is not used.
-func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *Provider, id string, rl *Log, message string, history []turn, app *mcpClient) {
-	e := Entry{At: time.Now(), Feature: id, Model: p.Name + "/" + p.Model, Question: message}
+func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *Provider, id string, rl *Log, instructions, message string, history []turn, app *mcpClient) {
+	e := Entry{At: time.Now(), Feature: id, Model: p.Name + "/" + p.Model, Question: message, Instructions: instructions}
 	var refused error // by the daily limit, or because the count could not be saved
 	take := func() error {
 		refused = h.l.Take(c.Name, c.DailyLimit)
@@ -294,18 +295,18 @@ func (h *handler) runChat(w http.ResponseWriter, r *http.Request, c Client, p *P
 	var used toolUse
 	var err error
 	if app != nil {
-		reply, used, err = p.chatWithTools(r.Context(), message, *app, take)
+		reply, used, err = p.chatWithTools(r.Context(), instructions, message, *app, take)
 	} else if err = take(); err == nil {
 		e.At = time.Now()
-		reply, used.Usage, err = p.chat(r.Context(), message, history)
+		reply, used.Usage, err = p.chat(r.Context(), instructions, message, history)
 	}
-	e.TokensIn, e.TokensOut, e.ModelCalls, e.Tools = used.In, used.Out, used.Calls, used.Names
+	e.TokensIn, e.TokensOut, e.ModelCalls, e.Lookups = used.In, used.Out, used.Calls, used.Lookups
 	if app != nil || refused == nil {
 		e.Millis = time.Since(e.At).Milliseconds()
 	}
 	var attrs []any
 	if app != nil {
-		attrs = []any{"model_calls", used.Calls, "tools", strings.Join(used.Names, ",")}
+		attrs = []any{"model_calls", used.Calls, "tools", used.names()}
 	}
 	switch {
 	case errors.Is(refused, ErrDailyLimit):

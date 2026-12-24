@@ -91,7 +91,7 @@ func TestEngineLinuxOfflineWorker(t *testing.T) {
 	s.local = openLocal(filepath.Dir(s.path), []modelSpec{model}, f.source)
 	s.local.jobs.Wait()
 	p := Provider{Model: "saved", local: s.local, BaseURL: "http://localhost/v1"}
-	if got, _, err := p.chat(t.Context(), "hello", nil); err != nil || got != "offline" || requests != f.requests.Load() {
+	if got, _, err := p.chat(t.Context(), "", "hello", nil); err != nil || got != "offline" || requests != f.requests.Load() {
 		t.Fatalf("offline worker: %q, %v", got, err)
 	}
 	f.build.Store(4)

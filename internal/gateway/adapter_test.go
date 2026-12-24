@@ -540,7 +540,7 @@ func TestThinkingLevel(t *testing.T) {
 		t.Run(c.provider+"/"+c.model+"/"+c.set, func(t *testing.T) {
 			p, got := capture(t)
 			p.Name, p.Model, p.Effort = c.provider, c.model, c.set
-			if _, _, err := p.chat(t.Context(), "hello", nil); err != nil {
+			if _, _, err := p.chat(t.Context(), "", "hello", nil); err != nil {
 				t.Fatal(err)
 			}
 			if (*got)["reasoning_effort"] != c.effort || (*got)["max_tokens"] != c.cap {
@@ -573,7 +573,7 @@ func TestChatTokenLimit(t *testing.T) {
 		t.Run(c.provider+"/"+c.model, func(t *testing.T) {
 			p, got := capture(t)
 			p.Name, p.Model, p.MaxTokens = c.provider, c.model, c.set
-			if _, _, err := p.chat(t.Context(), "hello", nil); err != nil {
+			if _, _, err := p.chat(t.Context(), "", "hello", nil); err != nil {
 				t.Fatal(err)
 			}
 			sent := map[string]any{}

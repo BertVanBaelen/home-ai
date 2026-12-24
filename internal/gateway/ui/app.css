@@ -72,6 +72,7 @@ label { font-size: .9rem; font-weight: 550; }
 form input:not([type=checkbox]),form select,textarea,.secret { width: 100%; display: block; margin-top: 5px; }
 input[type=checkbox] { min-height: auto; vertical-align: middle; accent-color: #166534; }
 textarea { min-height: 5rem; resize: vertical; }
+fieldset textarea { min-height: 11rem; font-weight: 400; }
 .secret { font-family: monospace; }
 #feedback:not(:empty) { padding: .7rem 1rem; color: var(--ok); margin: 1rem 0; background: var(--okbg); border-radius: .6rem; }
 #feedback.notice:not(:empty) { color: var(--warn); background: var(--warnbg); }
@@ -127,6 +128,16 @@ button { display: inline-flex; align-items: center; justify-content: center; gap
 .line { margin-bottom: .45rem; }
 .small { font-size: .82rem; }
 .off { margin: 0; padding: .65rem .8rem; color: var(--muted); }
+.prompt { margin-top: .75rem; padding: .5rem .7rem; border-radius: .5rem; background: var(--bg); font-size: .85rem; }
+.prompt summary { cursor: pointer; }
+.prompt[open] summary { margin-bottom: .35rem; }
+.lookups { margin-top: .9rem; font-size: .85rem; }
+.card > .lookups { margin: 0; padding: 0 .8rem .65rem; }
+.lookups ol { margin: 0; padding-left: 1.3rem; }
+.lookups li { padding: .3rem 0; border-top: 1px solid var(--line); }
+.lookup { display: flex; flex-wrap: wrap; gap: 0 .75rem; }
+.lookup code { margin-right: auto; }
+.problem { color: var(--warn); }
 .foot { display: flex; flex-wrap: wrap; gap: .2rem 1rem; padding: .45rem .8rem; border-top: 1px solid var(--line);
   color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 @media(max-width: 960px) {
